@@ -56,6 +56,10 @@ public struct LiveLogin: Sendable, Equatable {
     public let email: String?
     public let plan: String?
     public let tokenFingerprint: String
+
+    public init(provider: AIProvider, email: String?, plan: String?, tokenFingerprint: String) {
+        self.provider = provider; self.email = email; self.plan = plan; self.tokenFingerprint = tokenFingerprint
+    }
 }
 
 public struct SwitchOutcome: Sendable, Equatable {

@@ -251,6 +251,33 @@ final class AccountsStore: ObservableObject {
         }
     }
 
+    /// Off-screen renders only: shows fixed accounts and figures without asking any provider.
+    func presentSample(overview: AccountsOverview, usage: [String: UsageState]) {
+        self.overview = overview
+        self.usage = usage
+        lastReloadAt = Date()
+        isLoadingUsage = false
+    }
+
+    /// Rows whose reset request is in flight.
+    @Published private(set) var resetting: Set<String> = []
+
+    /// Spends one reset on the account in this row, then reloads that provider's figures.
+    func useReset(_ row: Row, grantID: String?) {
+        guard !resetting.contains(row.id), !busy.contains(row.provider) else { return }
+        resetting.insert(row.id)
+        message = nil
+        let source = usageSource
+        let savedEmail = row.isLive && overview.live[row.provider] != nil ? nil : row.email
+        Task { [weak self] in
+            let outcome = await source.useReset(row.provider, savedEmail: savedEmail, grantID: grantID)
+            guard let self else { return }
+            resetting.remove(row.id)
+            message = "\(row.email): \(outcome.message)"
+            reload(force: true)
+        }
+    }
+
     func saveCurrentLogin(_ provider: AIProvider) {
         guard !busy.contains(provider) else { return }
         busy.insert(provider)

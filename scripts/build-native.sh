@@ -76,6 +76,9 @@ sips -Z 96 "$native_root/Resources/MenuBarArtwork.png" --out "$app_path/Contents
 # The other menu-bar icons a person can pick (docs/menu-bar-icon.md), already cut and sized.
 rm -rf "$app_path/Contents/Resources/MenuBarIcons"
 cp -R "$native_root/Resources/MenuBarIcons" "$app_path/Contents/Resources/MenuBarIcons"
+# Official Claude and Codex marks for the AI Accounts board (from CodexBar, MIT; the marks are their owners').
+rm -rf "$app_path/Contents/Resources/ProviderMarks"
+cp -R "$native_root/Resources/ProviderMarks" "$app_path/Contents/Resources/ProviderMarks"
 bridge_path="$app_path/Contents/Frameworks/libNowPlayingBridge.dylib"
 if $public_preview; then
     codesign --force --options runtime --timestamp --identifier in.prerakgada.MenuSprite.now-playing --sign "$signing_identity" "$bridge_path"

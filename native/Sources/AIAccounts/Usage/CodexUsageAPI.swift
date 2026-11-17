@@ -31,6 +31,38 @@ enum CodexUsageAPI {
         return HTTPRequest(method: "GET", url: resetCreditsURL, headers: headers, timeout: 10)
     }
 
+    /// Spends the oldest reset credit — the request the Codex client sends. The redeem ID lets the
+    /// server recognise a repeat of the same claim.
+    static func consumeResetRequest(accessToken: String, accountID: String?, redeemID: String) -> HTTPRequest {
+        var request = resetCreditsRequest(accessToken: accessToken, accountID: accountID)
+        request.method = "POST"
+        request.url = resetCreditsURL.appendingPathComponent("consume")
+        request.headers["Content-Type"] = "application/json"
+        request.body = try? JSONSerialization.data(withJSONObject: ["redeem_request_id": redeemID])
+        request.timeout = 25
+        return request
+    }
+
+    static func consumeOutcome(_ response: HTTPResponse) -> ResetUseOutcome {
+        switch response.statusCode {
+        case 429: return ResetUseOutcome(didReset: false, message: "OpenAI is rate limiting requests. Try again in a minute.")
+        case 401, 403: return ResetUseOutcome(didReset: false, message: "OpenAI refused this login. Sign in again with Codex.")
+        default: break
+        }
+        guard response.isSuccess, let body = UsageParse.object(response.body) else {
+            return ResetUseOutcome(didReset: false, message: "The reset request failed (HTTP \(response.statusCode)). Nothing was used.")
+        }
+        switch body["code"] as? String {
+        case "reset":
+            let windows = UsageParse.number(body["windows_reset"]).map { Int($0) } ?? 0
+            return ResetUseOutcome(didReset: true, message: windows > 1 ? "Codex limits reset (\(windows) windows)." : "Codex limit reset.")
+        case "nothing_to_reset": return ResetUseOutcome(didReset: false, message: "Nothing to reset yet: no Codex limit is in use. The credit is still yours.")
+        case "no_credit": return ResetUseOutcome(didReset: false, message: "This account has no reset credits left.")
+        case "already_redeemed": return ResetUseOutcome(didReset: false, message: "That reset was already used.")
+        default: return ResetUseOutcome(didReset: false, message: "OpenAI didn't reset the limit. Reload to see what's left.")
+        }
+    }
+
     /// The count the usage body already carries. The dedicated endpoint is only worth a request when
     /// this is above zero: all it adds is the per-credit expiry list.
     static func embeddedResetCreditCount(_ response: HTTPResponse) -> Int? {

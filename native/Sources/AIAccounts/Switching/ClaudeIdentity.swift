@@ -29,6 +29,13 @@ enum ClaudeProfileAPI {
         ], timeout: 10)
     }
 
+    /// The organization a login belongs to, which a reset claim is addressed to.
+    static func organizationID(accessToken: String, http: any HTTPTransport) async -> String? {
+        guard let response = try? await http.send(request(accessToken: accessToken)), response.isSuccess,
+              let body = UsageParse.object(response.body) else { return nil }
+        return CredentialJSON.nonEmpty((body["organization"] as? [String: Any])?["uuid"])
+    }
+
     static func answer(_ credential: ClaudeCredential, http: any HTTPTransport) async -> Answer {
         let response: HTTPResponse
         do {

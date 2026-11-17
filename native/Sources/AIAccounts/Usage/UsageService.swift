@@ -268,6 +268,66 @@ public actor UsageService: UsageFetching {
         }
     }
 
+    // MARK: - Resets
+
+    /// Spends one reset with the account's own login: Claude through the endpoint Claude Code's
+    /// `/limit-reset` uses, Codex through the one its client uses. The live login is used as it is
+    /// (never refreshed, like every read here); a saved copy may be rotated first, into its own copy.
+    /// One request, never retried, so a click spends at most one reset.
+    public func useReset(_ provider: AIProvider, savedEmail: String?, grantID: String?) async -> ResetUseOutcome {
+        var source: Source = savedEmail.map { .saved($0) } ?? .live
+        // The saved copy of the account the CLI is using can hold a refresh token the CLI has since
+        // rotated, so that account is always spent through the live login.
+        if let saved = savedEmail, let live = await liveEmail(provider), live.caseInsensitiveCompare(saved) == .orderedSame {
+            source = .live
+        }
+        let outcome: ResetUseOutcome
+        do {
+            switch provider {
+            case .claude:
+                guard let grantID else { return ResetUseOutcome(didReset: false, message: "Choose which reset to use.") }
+                let credential = try await usableClaude(source)
+                guard let organization = await ClaudeProfileAPI.organizationID(accessToken: credential.accessToken, http: http),
+                      let request = ClaudeUsageAPI.resetRequest(accessToken: credential.accessToken, organizationID: organization,
+                                                                grantID: grantID, requestID: UUID().uuidString.lowercased()) else {
+                    return ResetUseOutcome(didReset: false, message: "Anthropic didn't confirm this account's organization. Nothing was used.")
+                }
+                outcome = ClaudeUsageAPI.resetOutcome(try await send(request))
+            case .codex:
+                let credential = try await usableCodex(source)
+                outcome = CodexUsageAPI.consumeOutcome(try await send(CodexUsageAPI.consumeResetRequest(
+                    accessToken: credential.accessToken, accountID: credential.accountID, redeemID: UUID().uuidString.lowercased())))
+            }
+        } catch let error as UsageError {
+            return ResetUseOutcome(didReset: false, message: (error.errorDescription ?? "The reset request failed.") + " Nothing was used.")
+        } catch {
+            return ResetUseOutcome(didReset: false, message: "Couldn't read this login: \(error.localizedDescription). Nothing was used.")
+        }
+        // Every figure for this provider is stale now: the next load asks again.
+        invalidate(provider)
+        return outcome
+    }
+
+    private func usableClaude(_ source: Source) async throws -> ClaudeCredential {
+        guard var credential = try Self.readClaude(source, paths: paths, keychain: keychain) else { throw UsageError.notLoggedIn }
+        if source.isLive {
+            if credential.expires(within: 0, now: now()) { throw UsageError.awaitingCLIRenewal }
+        } else if credential.expires(within: Self.refreshWindow, now: now()), let refreshToken = credential.refreshToken {
+            credential = try await refreshClaude(credential, refreshToken: refreshToken, source: source).credential
+        }
+        return credential
+    }
+
+    private func usableCodex(_ source: Source) async throws -> CodexCredential {
+        guard var credential = try Self.readCodex(source, paths: paths, keychain: keychain) else { throw UsageError.notLoggedIn }
+        if source.isLive {
+            if credential.expires(within: 0, now: now()) { throw UsageError.awaitingCLIRenewal }
+        } else if credential.expires(within: Self.refreshWindow, now: now()), let refreshToken = credential.refreshToken {
+            credential = try await refreshCodex(credential, refreshToken: refreshToken, source: source).credential
+        }
+        return credential
+    }
+
     // MARK: - Token rotation
 
     private func refreshClaude(_ credential: ClaudeCredential, refreshToken: String, source: Source) async throws -> (credential: ClaudeCredential, persisted: Bool) {

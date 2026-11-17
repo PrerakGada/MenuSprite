@@ -41,6 +41,7 @@ struct MenuSpriteMain {
         PowerRenderHarness.runIfRequested()
         SpriteStudioRenderHarness.runIfRequested()
         NewcomerRenderHarness.runIfRequested()
+        AccountsRenderHarness.runIfRequested()
         // The agent server alone, on a scratch store, for testing the `menusprite` command end to end.
         AgentSandbox.runIfRequested()
         let app = NSApplication.shared

@@ -30,7 +30,8 @@ final class AccountsPanelController: NSObject, NSWindowDelegate {
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1000, height: 850)
         let anchor = anchor ?? NSRect(x: visible.maxX - 20, y: visible.maxY + 6, width: 1, height: 1)
         let width: CGFloat = 440
-        let height = max(420, min(900, visible.height - 20))
+        // The compact board (17 Nov) fits three accounts in about 460 pt; more accounts scroll.
+        let height = max(420, min(640, visible.height - 20))
         let origin = NSPoint(x: min(max(anchor.midX - width / 2, visible.minX + 8), visible.maxX - width - 8),
                              y: max(visible.minY + 8, anchor.minY - height - 6))
         let panel = AccountsPanel(contentRect: NSRect(origin: origin, size: NSSize(width: width, height: height)),
@@ -145,45 +146,57 @@ extension SpriteConfiguration {
     var opensAccountsBoard: Bool { !metricIDs.isEmpty && metricIDs.allSatisfy { $0.hasPrefix("ai.") } }
 }
 
+/// The AI Accounts board, kept to what is read at a glance (Prerak, 17 Nov: "very simply, the account
+/// name and the weekly and fable bars"): each account with its limit bars and the resets it holds.
+/// Settings — reload interval, auto-switch, adding and removing accounts, spend estimates — sit
+/// behind the gear, closed by default.
 struct AccountsBoard: View {
     @ObservedObject var store: AccountsStore
     let close: () -> Void
     /// Inside the hub the surrounding panel already supplies a title, refresh and close, so the
     /// board drops its own header rather than showing a second one.
     var embedded = false
+    @State private var showsSettings: Bool
+
+    init(store: AccountsStore, close: @escaping () -> Void, embedded: Bool = false, startsWithSettings: Bool = false) {
+        self.store = store; self.close = close; self.embedded = embedded
+        _showsSettings = State(initialValue: startsWithSettings)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if !embedded {
-            HStack(spacing: 8) {
-                Image(systemName: "person.2.circle").font(.system(size: 15))
-                    .foregroundStyle(Color(red: 0.72, green: 0.63, blue: 0.95))
-                Text("AI Accounts").font(.system(size: 15, weight: .semibold))
-                Spacer()
-                Button { store.reload(force: true) } label: { Image(systemName: "arrow.clockwise").font(.system(size: 13)) }
-                    .buttonStyle(.borderless).help("Refresh usage (⌘R)").accessibilityLabel("Refresh usage")
-                Button(action: close) { Image(systemName: "xmark").font(.system(size: 13)) }
-                    .buttonStyle(.borderless).help("Close").accessibilityLabel("Close AI Accounts")
+                HStack(spacing: 8) {
+                    Image(systemName: "person.2.circle").font(.system(size: 14))
+                        .foregroundStyle(Color(red: 0.72, green: 0.63, blue: 0.95))
+                    Text("AI Accounts").font(.system(size: 14, weight: .semibold))
+                    Spacer()
+                    Button { store.reload(force: true) } label: { Image(systemName: "arrow.clockwise").font(.system(size: 12)) }
+                        .buttonStyle(.borderless).help("Refresh usage (⌘R)").accessibilityLabel("Refresh usage")
+                    Button(action: close) { Image(systemName: "xmark").font(.system(size: 12)) }
+                        .buttonStyle(.borderless).help("Close").accessibilityLabel("Close AI Accounts")
+                }
+                .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 4)
             }
-            .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 9)
-            Divider()
-            }
-            ReloadStrip(store: store)
-                .padding(.horizontal, 14).padding(.vertical, 9)
+            StatusStrip(store: store, showsSettings: $showsSettings)
+                .padding(.horizontal, 12).padding(.vertical, 6)
             Divider()
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 12) {
+                    if showsSettings {
+                        SettingsBlock(store: store)
+                    }
                     if let message = store.message {
                         MessageBanner(text: message) { store.message = nil }
                     }
                     ForEach(store.overview.problems, id: \.self) { problem in
-                        Text(problem).font(.system(size: 13)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                        Text(problem).font(.system(size: 12)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                     }
                     ForEach(AIProvider.allCases) { provider in
-                        ProviderSection(store: store, provider: provider)
+                        ProviderSection(store: store, provider: provider, editing: showsSettings)
                     }
                 }
-                .padding(14)
+                .padding(12)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -191,44 +204,35 @@ struct AccountsBoard: View {
     }
 }
 
-/// When the figures on the board were fetched, when the board asks again, and how often. The countdown
-/// redraws once a second only while the board is on screen.
-private struct ReloadStrip: View {
+/// One quiet line: how old the figures are, when the board asks again, and the gear.
+/// The countdown redraws once a second only while the board is on screen.
+private struct StatusStrip: View {
     @ObservedObject var store: AccountsStore
+    @Binding var showsSettings: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        HStack(spacing: 6) {
             TimelineView(.periodic(from: .now, by: 1)) { context in
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     if store.isLoadingUsage {
-                        ProgressView().controlSize(.small)
-                        Text("Reloading…").font(.system(size: 12, weight: .medium))
+                        ProgressView().controlSize(.mini)
+                        Text("Reloading…")
                     } else {
-                        Image(systemName: "clock.arrow.circlepath").font(.system(size: 12)).foregroundStyle(.secondary)
-                        Text(updatedText(now: context.date)).font(.system(size: 12, weight: .medium)).monospacedDigit()
-                    }
-                    Spacer(minLength: 6)
-                    if let next = store.nextReloadAt, !store.isLoadingUsage {
-                        Text("Next in \(Self.countdown(next.timeIntervalSince(context.date)))")
-                            .font(.system(size: 12, weight: .semibold)).monospacedDigit()
-                    }
-                    Text("⌘R").font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
-                        .padding(.horizontal, 5).padding(.vertical, 1)
-                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(.separator))
-                        .help("Press ⌘R to reload now")
-                }
-            }
-            HStack(spacing: 10) {
-                Text("Reload").font(.system(size: 12)).foregroundStyle(.secondary)
-                Picker("Reload", selection: Binding(get: { store.refreshInterval },
-                                                               set: { store.setRefreshInterval($0) })) {
-                    ForEach(UsageRefreshInterval.choices, id: \.self) { seconds in
-                        Text(seconds == UsageRefreshInterval.auto ? "Auto" : "\(Int(seconds / 60))m").tag(seconds)
+                        Text(updatedText(now: context.date))
+                        if let next = store.nextReloadAt {
+                            Text("· next in \(Self.countdown(next.timeIntervalSince(context.date)))")
+                        }
                     }
                 }
-                .pickerStyle(.segmented).labelsHidden().controlSize(.small)
-                .help("Auto asks every 2 minutes while you are using AI, backs off towards an hour when nothing changes, and asks every minute when the 5-hour session is nearly full. ⌘R starts it again from 2 minutes. The menu-bar readings follow the same choice.")
+                .font(.system(size: 11)).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
             }
+            Spacer(minLength: 6)
+            Button { showsSettings.toggle() } label: {
+                Image(systemName: showsSettings ? "gearshape.fill" : "gearshape").font(.system(size: 12))
+            }
+            .buttonStyle(.borderless)
+            .help(showsSettings ? "Hide settings" : "Reload interval, auto-switch, add or remove accounts")
+            .accessibilityLabel(showsSettings ? "Hide settings" : "Show settings")
         }
         .accessibilityIdentifier("ai-reload-strip")
     }
@@ -236,8 +240,8 @@ private struct ReloadStrip: View {
     private func updatedText(now: Date) -> String {
         guard let updated = store.dataUpdatedAt else { return store.lastReloadAt == nil ? "Not loaded yet" : "No usage figures" }
         let seconds = max(0, Int(now.timeIntervalSince(updated)))
-        let age = seconds < 60 ? "\(seconds)s" : seconds < 3600 ? "\(seconds / 60)m \(seconds % 60)s" : "\(seconds / 3600)h \((seconds % 3600) / 60)m"
-        return "Updated \(age) ago · \(updated.formatted(date: .omitted, time: .shortened))"
+        let age = seconds < 60 ? "\(seconds)s" : seconds < 3600 ? "\(seconds / 60)m" : "\(seconds / 3600)h \((seconds % 3600) / 60)m"
+        return "Updated \(age) ago"
     }
 
     static func countdown(_ interval: TimeInterval) -> String {
@@ -247,128 +251,133 @@ private struct ReloadStrip: View {
     }
 }
 
+/// Everything that is set once rather than read: shown only while the gear is on.
+private struct SettingsBlock: View {
+    @ObservedObject var store: AccountsStore
+
+    var body: some View {
+        let overview = store.overview
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("Reload").font(.system(size: 12)).foregroundStyle(.secondary)
+                Picker("Reload", selection: Binding(get: { store.refreshInterval }, set: { store.setRefreshInterval($0) })) {
+                    ForEach(UsageRefreshInterval.choices, id: \.self) { seconds in
+                        Text(seconds == UsageRefreshInterval.auto ? "Auto" : "\(Int(seconds / 60))m").tag(seconds)
+                    }
+                }
+                .pickerStyle(.segmented).labelsHidden().controlSize(.small)
+                .help("Auto asks every 2 minutes while you are using AI, backs off towards an hour when nothing changes, and asks every minute when the 5-hour session is nearly full. ⌘R starts it again from 2 minutes. The menu-bar readings follow the same choice.")
+            }
+            ForEach(AIProvider.allCases) { provider in
+                HStack(spacing: 8) {
+                    ProviderMark(provider: provider, size: 13)
+                    Text(provider.title).font(.system(size: 12, weight: .medium)).frame(width: 46, alignment: .leading)
+                    if store.signingIn.contains(provider) {
+                        ProgressView().controlSize(.mini)
+                        Button("Cancel sign-in") { store.cancelSignIn(provider) }.controlSize(.small)
+                    } else {
+                        Button("Add account…") { store.addAccount(provider) }
+                            .controlSize(.small)
+                            .disabled(store.busy.contains(provider) || (provider == .codex && overview.codexUsesKeyring))
+                            .help("Saves the current login, then opens the \(provider.title) sign-in in Terminal")
+                    }
+                    Spacer()
+                    Toggle("Auto-switch", isOn: Binding(get: { overview.config.isAutoSwitchEnabled(provider) },
+                                                        set: { store.setAutoSwitch(provider, enabled: $0) }))
+                        .toggleStyle(.switch).controlSize(.mini).font(.system(size: 12))
+                        .help("Switch to another saved account just before session or weekly usage reaches \(Int(overview.config.autoSwitchThreshold))% (at \(Int(AutoSwitchPolicy.switchPoint(overview.config.autoSwitchThreshold)))%), or as soon as a Claude Code session is refused for the limit. Shared with Claude Switcher.")
+                }
+            }
+            settingToggle("Continue stopped Claude sessions after a switch", isOn: store.resumeAfterSwitch, set: store.setResumeAfterSwitch)
+                .help("After the Claude login changes, types a continue line into each Claude Code session in iTerm2 that stopped at a usage limit, so it does not wait for the reset.")
+            settingToggle("Estimate spend from session logs (for sprites)", isOn: SpendPreference.isEnabled, set: store.setSpendEstimates)
+                .help("Prices the work in your own session logs at published API rates for the estimated-spend readings. The first pass reads every log on this Mac — minutes of work.")
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
+    }
+
+    private func settingToggle(_ title: String, isOn: Bool, set: @escaping (Bool) -> Void) -> some View {
+        HStack(spacing: 8) {
+            Text(title).font(.system(size: 12))
+            Spacer()
+            Toggle(title, isOn: Binding(get: { isOn }, set: set)).labelsHidden().toggleStyle(.switch).controlSize(.mini)
+        }
+    }
+}
+
 private struct ProviderSection: View {
     @ObservedObject var store: AccountsStore
     let provider: AIProvider
+    let editing: Bool
     @State private var confirmingRemoval: String?
 
     var body: some View {
         let overview = store.overview
         let rows = store.rows(provider)
-        let autoSwitch = overview.config.isAutoSwitchEnabled(provider)
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(provider.title).font(.system(size: 16, weight: .bold))
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                ProviderMark(provider: provider, size: 16)
+                Text(provider.title).font(.system(size: 14, weight: .semibold))
                 Spacer()
-                Text(liveSummary(overview)).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
             if provider == .codex && overview.codexUsesKeyring {
                 Text(SwitchingError.codexKeyringMode.localizedDescription)
-                    .font(.system(size: 13)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    .font(.system(size: 12)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
             if overview.live[provider] != nil && !overview.isLiveLoginSaved(provider) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(overview.liveEmail(provider).map { "\($0) is signed in but not saved. Save it so you can switch back without signing in again." }
-                         ?? "The signed-in \(provider.title) login doesn't name its account yet.")
-                        .font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
-                    Button("Save current login") { store.saveCurrentLogin(provider) }
-                        .buttonStyle(.borderedProminent)
+                HStack(spacing: 8) {
+                    Text(overview.liveEmail(provider).map { "\($0) isn't saved yet." } ?? "This login doesn't name its account yet.")
+                        .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Save") { store.saveCurrentLogin(provider) }
+                        .controlSize(.small).buttonStyle(.borderedProminent)
                         .disabled(store.busy.contains(provider) || overview.liveEmail(provider) == nil)
+                        .help("Save this login so you can switch back to it without signing in again")
                 }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
             }
             if rows.isEmpty {
-                Text("No \(provider.title) accounts saved yet.").font(.system(size: 13)).foregroundStyle(.secondary)
+                Text("No \(provider.title) accounts saved yet.").font(.system(size: 12)).foregroundStyle(.secondary)
             }
             ForEach(rows) { row in
-                AccountRowView(store: store, row: row, confirmingRemoval: $confirmingRemoval)
+                AccountRowView(store: store, row: row, editing: editing, confirmingRemoval: $confirmingRemoval)
             }
-            if let summary = store.spend[provider] {
-                SpendLine(summary: summary)
-            } else if !SpendPreference.isEnabled {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Estimate spend from your own session logs, at published API rates. The first pass reads every log on this Mac — minutes of work — and later passes take seconds.")
-                        .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    Button("Estimate spend") { store.setSpendEstimates(true) }.controlSize(.small)
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-            } else if store.isLoading {
-                Text("Estimating spend from session logs…").font(.system(size: 12)).foregroundStyle(.secondary)
+            if overview.config.isAutoSwitchEnabled(provider) && store.claudeSwitcherRunning {
+                Text("Claude Switcher is running — it handles auto-switch.").font(.system(size: 11)).foregroundStyle(.secondary)
             }
-            HStack(spacing: 8) {
-                if store.signingIn.contains(provider) {
-                    ProgressView().controlSize(.small)
-                    Text("Waiting for sign-in…").font(.system(size: 13))
-                    Button("Cancel") { store.cancelSignIn(provider) }
-                } else {
-                    Button("Add account…") { store.addAccount(provider) }
-                        .controlSize(.small)
-                        .disabled(store.busy.contains(provider) || (provider == .codex && overview.codexUsesKeyring))
-                        .help("Saves the current login, then opens the \(provider.title) sign-in in Terminal")
-                }
-                Spacer()
-                Toggle("Auto-switch", isOn: Binding(get: { autoSwitch }, set: { store.setAutoSwitch(provider, enabled: $0) }))
-                    .toggleStyle(.switch).controlSize(.mini).font(.system(size: 12))
-                    .help("Switch to another saved account just before session or weekly usage reaches \(Int(overview.config.autoSwitchThreshold))% (at \(Int(AutoSwitchPolicy.switchPoint(overview.config.autoSwitchThreshold)))%), or as soon as a Claude Code session is refused for the limit. Shared with Claude Switcher.")
-            }
-            if provider == .claude {
-                HStack(spacing: 8) {
-                    Text("Continue stopped sessions after a switch").font(.system(size: 12))
-                    Spacer()
-                    Toggle("Continue stopped sessions after a switch", isOn: Binding(get: { store.resumeAfterSwitch }, set: { store.setResumeAfterSwitch($0) }))
-                        .labelsHidden().toggleStyle(.switch).controlSize(.mini)
-                }
-                .help("After the Claude login changes, types a continue line into each Claude Code session in iTerm2 that stopped at a usage limit, so it does not wait for the reset.")
-                if let status = store.resumeStatus {
-                    Text(status).font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            if autoSwitch && store.claudeSwitcherRunning {
-                Text("Claude Switcher is running — it handles auto-switch.").font(.system(size: 12)).foregroundStyle(.secondary)
-            }
-            if let status = store.autoSwitchStatus[provider] {
-                Text(status).font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            ForEach([store.autoSwitchStatus[provider], provider == .claude ? store.resumeStatus : nil].compactMap { $0 }, id: \.self) { status in
+                Text(status).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
-    }
-
-    private func liveSummary(_ overview: AccountsOverview) -> String {
-        guard let login = overview.live[provider] else { return "Not signed in" }
-        return login.email.map { "Signed in: \($0)" } ?? "Signed in"
     }
 }
 
 private struct AccountRowView: View {
     @ObservedObject var store: AccountsStore
     let row: AccountsStore.Row
+    let editing: Bool
     @Binding var confirmingRemoval: String?
 
     var body: some View {
         let state = store.usage[row.id]
         let busy = store.busy.contains(row.provider) || store.signingIn.contains(row.provider)
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Image(systemName: row.isLive ? "checkmark.circle.fill" : "circle").font(.system(size: 14))
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: row.isLive ? "checkmark.circle.fill" : "circle").font(.system(size: 12))
                     .foregroundStyle(row.isLive ? Color.green : Color.secondary)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(row.email).font(.system(size: 13, weight: row.isLive ? .semibold : .regular))
-                        .lineLimit(1).truncationMode(.middle)
-                    Text(planText(state)).font(.system(size: 11)).foregroundStyle(.secondary)
-                }
+                    .help(row.isLive ? "\(row.provider.title) is signed in to this account" : "Saved account")
+                Text(row.email).font(.system(size: 13, weight: row.isLive ? .semibold : .regular))
+                    .lineLimit(1).truncationMode(.middle)
+                Text(planText(state)).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).layoutPriority(-1)
                 Spacer(minLength: 6)
-                if row.isSaved && confirmingRemoval != row.id {
+                if editing && row.isSaved && confirmingRemoval != row.id {
                     Button("Remove…") { confirmingRemoval = row.id }
                         .buttonStyle(.borderless).font(.system(size: 11))
                         .disabled(row.isLive || busy)
                         .help(row.isLive ? "Switch to another account before removing this one" : "Delete this saved login from MenuSprite and Claude Switcher")
                 }
-                if row.isLive {
-                    Text("Active").font(.system(size: 12, weight: .semibold)).foregroundStyle(.green)
-                } else {
+                if !row.isLive {
                     Button("Switch") { store.switchAccount(row.provider, to: row.email) }
                         .controlSize(.small)
                         .disabled(busy || !row.hasCredential)
@@ -376,9 +385,10 @@ private struct AccountRowView: View {
                               ? "Sign \(row.provider.title) in to \(row.email). " + (row.provider == .claude
                                   ? "Running Claude Code sessions follow within about 30 seconds."
                                   : "Running Codex sessions keep their account — start a new session.")
-                              : "No saved login for this account — use Add account…")
+                              : "No saved login for this account — use Add account… under the gear")
                 }
             }
+            .frame(minHeight: 20)
             if confirmingRemoval == row.id {
                 HStack(spacing: 8) {
                     Text("Remove this saved login?").font(.system(size: 12))
@@ -396,91 +406,151 @@ private struct AccountRowView: View {
                 ForEach(snapshot.windows) { window in
                     UsageBar(label: window.label, window: window)
                 }
-                ForEach(detailLines(snapshot), id: \.self) { line in
-                    Text(line).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if let resets = snapshot.resetCredits {
+                    ResetLines(store: store, row: row, resets: resets)
                 }
                 if let notice = snapshot.notice {
                     Text(notice).font(.system(size: 11)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 }
             case .failed(let text)?:
-                Text(text).font(.system(size: 12)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                Text(text).font(.system(size: 11)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             case .loading?:
-                Text("Loading usage…").font(.system(size: 12)).foregroundStyle(.secondary)
+                Text("Loading usage…").font(.system(size: 11)).foregroundStyle(.secondary)
             case nil:
                 if !row.hasCredential && !row.isLive {
-                    Text("No saved login for this account.").font(.system(size: 12)).foregroundStyle(.orange)
+                    Text("No saved login for this account.").font(.system(size: 11)).foregroundStyle(.orange)
                 }
             }
         }
-        .padding(.horizontal, 11).padding(.vertical, 9)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(.separator.opacity(0.4)))
-    }
-
-    /// The figures the providers report beside their windows: where the week went, extra usage,
-    /// credits and reset credits. Each line appears only when the provider actually sent it.
-    private func detailLines(_ snapshot: UsageSnapshot) -> [String] {
-        var lines: [String] = []
-        if !snapshot.breakdown.isEmpty {
-            lines.append("This week: " + snapshot.breakdown.filter { $0.percent > 0 }
-                .map { "\($0.label) \(Int($0.percent.rounded()))%" }.joined(separator: " · "))
-        }
-        if let extra = snapshot.extraUsage {
-            let cap = extra.limitDollars.map { String(format: " of $%.2f", $0) } ?? ""
-            lines.append(String(format: "Extra usage: $%.2f", extra.usedDollars) + cap + " · " + (extra.enabled ? "on" : "off"))
-        }
-        if let credits = snapshot.creditsRemaining {
-            let value = snapshot.creditDollars.map { String(format: " · $%.2f", $0) } ?? ""
-            lines.append("Credits: \(Int(credits))\(value)")
-        }
-        if let resets = snapshot.resetCredits {
-            let next = resets.expiries.first.map { " · next expires \($0.formatted(date: .abbreviated, time: .shortened))" } ?? ""
-            lines.append("Rate-limit resets: \(resets.available)\(next)")
-        }
-        return lines
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).stroke(.separator.opacity(0.4)))
     }
 
     private func planText(_ state: AccountsStore.UsageState?) -> String {
         if case .loaded(let snapshot)? = state, let plan = snapshot.plan { return plan }
-        if !row.isSaved { return "Signed in · not saved" }
-        return row.plan.isEmpty ? "Plan unknown" : row.plan.capitalized
+        if !row.isSaved { return "not saved" }
+        return row.plan.isEmpty ? "" : row.plan.capitalized
     }
 }
 
-/// Reconstructed from this Mac's own session logs at published API rates — never money charged,
-/// because a subscription already covers the work.
-private struct SpendLine: View {
-    let summary: SpendSummary
+/// The resets an account holds, each with a Use button. Claude lists each grant it holds (a full
+/// reset, a model's weekly reset); Codex's credits are interchangeable and spent oldest first. Nothing
+/// is shown when the account holds none.
+private struct ResetLines: View {
+    @ObservedObject var store: AccountsStore
+    let row: AccountsStore.Row
+    let resets: ResetCredits
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 12) {
-                Text("Estimated spend").font(.system(size: 12, weight: .medium))
-                Spacer()
-                ForEach([("today", summary.today), ("7d", summary.last7Days), ("30d", summary.last30Days)], id: \.0) { period, value in
-                    VStack(spacing: 1) {
-                        Text(dollars(value)).font(.system(size: 13, weight: .semibold, design: .rounded)).monospacedDigit()
-                        Text(period).font(.system(size: 10)).foregroundStyle(.secondary)
+        if !resets.grants.isEmpty {
+            ForEach(resets.grants) { grant in
+                line(title: (grant.label.isEmpty ? "Reset" : grant.label) + " · \(grant.left) left",
+                     detail: grant.usableNow ? grant.expiresAt.map { "use by \(Self.day($0))" } : grant.unavailableReason,
+                     detailIsWarning: !grant.usableNow,
+                     help: grant.expiresAt.map { "Expires \($0.formatted(date: .abbreviated, time: .shortened))" },
+                     enabled: grant.usableNow, grantID: grant.id)
+            }
+        } else if row.provider == .codex && resets.available > 0 {
+            line(title: resets.available == 1 ? "1 reset" : "\(resets.available) resets",
+                 detail: resets.expiries.first.map { "next expires \(Self.day($0))" },
+                 detailIsWarning: false,
+                 help: resets.expiries.first.map { "Next expires \($0.formatted(date: .abbreviated, time: .shortened)). Each one clears a Codex limit." },
+                 enabled: true, grantID: nil)
+        }
+    }
+
+    private func line(title: String, detail: String?, detailIsWarning: Bool, help: String?, enabled: Bool, grantID: String?) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "arrow.counterclockwise.circle.fill").font(.system(size: 12))
+                .foregroundStyle(Color(red: 0.55, green: 0.62, blue: 1.0))
+            Text(title).font(.system(size: 12, weight: .medium)).lineLimit(1)
+            if let detail {
+                Text(detail).font(.system(size: 11)).lineLimit(1).truncationMode(.tail)
+                    .foregroundStyle(detailIsWarning ? Color.orange : Color.secondary)
+            }
+            Spacer(minLength: 6)
+            UseResetButton(store: store, row: row, grantID: grantID, enabled: enabled)
+        }
+        .frame(height: 22)
+        .help(help ?? "")
+    }
+
+    static func day(_ date: Date) -> String { date.formatted(.dateTime.day().month(.abbreviated)) }
+}
+
+/// Spending a reset cannot be undone, so it takes two clicks on the same button: the first arms it
+/// for five seconds, the second spends one. A second click within half a second is taken as an
+/// impatient double-click and ignored.
+private struct UseResetButton: View {
+    @ObservedObject var store: AccountsStore
+    let row: AccountsStore.Row
+    let grantID: String?
+    let enabled: Bool
+    @State private var armedAt: Date?
+
+    var body: some View {
+        if store.resetting.contains(row.id) {
+            ProgressView().controlSize(.mini).frame(width: 52)
+        } else {
+            Button {
+                if let armedAt {
+                    guard Date().timeIntervalSince(armedAt) >= 0.5 else { return }
+                    self.armedAt = nil
+                    store.useReset(row, grantID: grantID)
+                } else {
+                    let now = Date()
+                    armedAt = now
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(5))
+                        if armedAt == now { armedAt = nil }
                     }
                 }
+            } label: {
+                Text(armedAt == nil ? "Use" : "Use now?").font(.system(size: 11, weight: .semibold))
+                    .padding(.horizontal, 8).padding(.vertical, 2)
+                    .foregroundStyle(armedAt == nil ? Color.primary : Color.white)
+                    .background(armedAt == nil ? Color.secondary.opacity(0.18) : Color.orange, in: Capsule())
             }
-            Text(footnote).font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            .buttonStyle(.plain)
+            .disabled(!enabled || store.busy.contains(row.provider))
+            .opacity(enabled ? 1 : 0.4)
+            .help(armedAt == nil ? "Use one reset on \(row.email) — click twice" : "Click again to use one reset now")
+            .accessibilityLabel(armedAt == nil ? "Use a reset" : "Confirm using a reset")
         }
-        .padding(.horizontal, 11).padding(.vertical, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+/// The official Claude and Codex marks, so each section is recognised before it is read. Loaded once
+/// from the app bundle; a plain symbol stands in when the bundle has none (tests, `swift run`).
+struct ProviderMark: View {
+    let provider: AIProvider
+    var size: CGFloat = 16
+
+    var body: some View {
+        if let image = Self.image(provider) {
+            Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
+                .frame(width: size, height: size).accessibilityLabel(provider.title)
+        } else {
+            Image(systemName: provider == .claude ? "asterisk" : "chevron.left.forwardslash.chevron.right")
+                .font(.system(size: size * 0.75, weight: .bold)).frame(width: size, height: size)
+                .foregroundStyle(provider == .claude ? Color(red: 0.85, green: 0.47, blue: 0.34) : Color(red: 0.45, green: 0.5, blue: 1.0))
+        }
     }
 
-    private var footnote: String {
-        var parts = ["At published API rates, not money charged"]
-        if summary.partial { parts.append("still scanning") }
-        if !summary.unpricedModels.isEmpty {
-            parts.append("no published rate for " + summary.unpricedModels.prefix(2).joined(separator: ", "))
-        }
-        return parts.joined(separator: " · ")
-    }
+    @MainActor private static var cache: [AIProvider: NSImage?] = [:]
+    /// Off-screen renders from an unbundled build point this at `native/Resources/ProviderMarks`.
+    @MainActor static var directory: URL?
 
-    private func dollars(_ value: Double) -> String { String(format: value < 10 ? "$%.2f" : "$%.0f", value) }
+    @MainActor static func image(_ provider: AIProvider) -> NSImage? {
+        if let cached = cache[provider] { return cached }
+        let file = provider == .claude ? ("claude", "svg") : ("codex", "png")
+        let url = directory.map { $0.appendingPathComponent("\(file.0).\(file.1)") }
+            ?? Bundle.main.url(forResource: file.0, withExtension: file.1, subdirectory: "ProviderMarks")
+        let image = url.flatMap(NSImage.init(contentsOf:))
+        cache[provider] = image
+        return image
+    }
 }
 
 /// One limit window on one line: name, bar, time to reset, and the percentage large enough to read at a glance.
@@ -490,23 +560,23 @@ private struct UsageBar: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Text(label).font(.system(size: 12, weight: .medium)).lineLimit(1)
-                .frame(width: 96, alignment: .leading)
+            Text(label).font(.system(size: 12, weight: .medium)).lineLimit(1).minimumScaleFactor(0.8)
+                .frame(width: 70, alignment: .leading)
             GeometryReader { proxy in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.secondary.opacity(0.18))
                     Capsule().fill(tint).frame(width: proxy.size.width * fraction)
                 }
             }
-            .frame(height: 7)
+            .frame(height: 6)
             Text(resetText).font(.system(size: 11)).monospacedDigit().foregroundStyle(.secondary)
-                .lineLimit(1).frame(width: 58, alignment: .trailing)
+                .lineLimit(1).frame(width: 52, alignment: .trailing)
             Text(window.map { "\(Int($0.usedPercent.rounded()))%" } ?? "—")
-                .font(.system(size: 17, weight: .bold, design: .rounded)).monospacedDigit()
+                .font(.system(size: 15, weight: .bold, design: .rounded)).monospacedDigit()
                 .foregroundStyle(window == nil ? Color.secondary : Color.primary)
-                .frame(width: 52, alignment: .trailing)
+                .frame(width: 44, alignment: .trailing)
         }
-        .frame(height: 22)
+        .frame(height: 19)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(label): \(window.map { "\(Int($0.usedPercent.rounded())) percent used" } ?? "not reported"). Resets in \(resetText)")
         .help(resetText.isEmpty ? label : "\(label) resets in \(resetText)")
@@ -537,12 +607,12 @@ private struct MessageBanner: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
-            Text(text).font(.system(size: 13)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Text(text).font(.system(size: 12)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
             Button(action: dismiss) { Image(systemName: "xmark") }
                 .buttonStyle(.borderless).accessibilityLabel("Dismiss message")
         }
-        .padding(11)
-        .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
+        .padding(9)
+        .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
     }
 }

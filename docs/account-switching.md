@@ -10,11 +10,26 @@ again, and Claude Switcher can be quit whenever. Usage numbers come from `UsageS
 
 - Click any sprite whose readings are all AI usage readings (`ai.*`), or choose
   **AI Accounts…** from the MenuSprite status menu or app menu.
-- The board has a Claude and a Codex section. Each saved account shows its plan, an Active
-  marker, Session and Weekly bars with reset countdowns, and any usage error. Buttons:
-  **Switch**, **Remove…** (with inline confirmation; disabled for the signed-in account),
-  **Save current login** (prominent when the signed-in login is not saved), **Add account…**
-  and an **Auto-switch** toggle. Refresh forces a usage fetch.
+- **Compact board, 17 November 2026** (Prerak: too much noise to see the usage). Each section opens
+  with the provider's official mark (`native/Resources/ProviderMarks/`, copied into the bundle by
+  `build-native.sh`), then one card per account: a check for the signed-in account, the email and
+  plan, every limit bar the provider reports (Weekly, Fable, Session…) and the resets the account
+  holds. **Switch** sits on the card. Estimated spend, the weekly breakdown, extra usage and Codex
+  credits are no longer shown (their `ai.*` readings remain for sprites). The reload interval,
+  **Add account…**, **Auto-switch**, continuing stopped sessions, spend estimates and **Remove…**
+  sit behind the gear and are hidden by default. Check it off-screen with
+  `MenuSprite --accounts-render <dir> --marks native/Resources/ProviderMarks` (sample accounts,
+  no keychain, nothing on screen).
+- **Resets from the board.** Claude's banked resets (Claude Code's `/limit-reset`; "cedar_ember" on
+  the wire) come from `GET /api/oauth/usage?cedar_ember=1` (`grants[]`: `resets_left`, `ends_at`,
+  `usable_now`, `unavailable_reason`), one line per grant. **Use** posts
+  `/api/organizations/{org}/reset_rate_limits {program: "cedar_ember", grant_id, request_id}`, the
+  organization taken from `/api/oauth/profile`. A grant the server marks not usable (most often
+  "usable once you reach a limit") shows why and its button is disabled. Codex credits are one line;
+  **Use** posts `wham/rate-limit-reset-credits/consume {redeem_request_id}` as the Codex client does.
+  Use takes two clicks (the first arms it orange for five seconds); one request, never retried; the
+  provider's answer goes in the banner and the figures reload. The live login is used as it is,
+  never refreshed. Readings: `ai.claude.resets`, `ai.codex.resets`.
 - Usage loads only while the board is open. Closing it releases the panel, view and usage.
 
 ## Storage shared with Claude Switcher

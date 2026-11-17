@@ -89,6 +89,8 @@ public enum AIUsageMetrics {
                 ?? .unavailable("Extra usage not reported")
             values[base + "claudeCodeShare"] = snapshot.breakdown.first { $0.id == "claude_code" }
                 .map { .percent($0.percent) } ?? .unavailable("No weekly breakdown reported")
+            values[base + "resets"] = snapshot.resetCredits.map { .count(Double($0.available)) }
+                ?? .unavailable("Banked resets not reported")
         case .codex:
             values[base + "credits"] = snapshot.creditsRemaining.map { .count($0) } ?? .unavailable("Credits not reported")
             values[base + "creditsValue"] = snapshot.creditDollars.map { .currency($0) } ?? .unavailable("Credits not reported")

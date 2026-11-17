@@ -51,14 +51,48 @@ public struct ExtraUsageSpend: Sendable, Equatable, Codable {
     }
 }
 
-/// Codex's on-demand rate-limit reset credits: each one clears the five-hour window when claimed.
+/// Resets an account holds and can spend when it chooses: Codex's rate-limit reset credits, and
+/// Claude's banked resets (Claude Code's `/limit-reset`, "cedar_ember" on the wire).
 public struct ResetCredits: Sendable, Equatable, Codable {
     public let available: Int
     /// Expiry of each still-available credit, soonest first.
     public let expiries: [Date]
+    /// Claude only: each grant the account holds, in the server's order. Codex credits are
+    /// interchangeable and are spent oldest first, so it reports none.
+    public let grants: [ResetGrant]
 
-    public init(available: Int, expiries: [Date] = []) {
-        self.available = available; self.expiries = expiries
+    public init(available: Int, expiries: [Date] = [], grants: [ResetGrant] = []) {
+        self.available = available; self.expiries = expiries; self.grants = grants
+    }
+}
+
+/// One Claude reset grant: a kind of reset (full, weekly, a model's weekly) with some uses left.
+public struct ResetGrant: Sendable, Equatable, Codable, Identifiable {
+    public let id: String
+    /// The server's own name for it, such as "Full reset"; may be empty.
+    public let label: String
+    public let left: Int
+    /// The last moment it can be used.
+    public let expiresAt: Date?
+    /// The server says it can be spent right now.
+    public let usableNow: Bool
+    /// Why it cannot be spent yet, in plain words, when the server says.
+    public let unavailableReason: String?
+
+    public init(id: String, label: String, left: Int, expiresAt: Date?, usableNow: Bool, unavailableReason: String?) {
+        self.id = id; self.label = label; self.left = left; self.expiresAt = expiresAt
+        self.usableNow = usableNow; self.unavailableReason = unavailableReason
+    }
+}
+
+/// What spending a reset did, stated as the provider reported it.
+public struct ResetUseOutcome: Sendable, Equatable {
+    /// The provider cleared a limit.
+    public let didReset: Bool
+    public let message: String
+
+    public init(didReset: Bool, message: String) {
+        self.didReset = didReset; self.message = message
     }
 }
 
@@ -183,11 +217,18 @@ public protocol UsageFetching: Sendable {
     /// When the earliest cached figure goes stale (nil when nothing is cached), so a board that is
     /// open can ask again at that moment even when the wait is decided by Auto.
     func nextRefreshDate() async -> Date?
+    /// Spends one reset on an account: the live login when `savedEmail` is nil, otherwise that saved
+    /// copy. `grantID` picks a Claude grant; nil spends Codex's oldest credit. Never retried: a reset
+    /// is spent at most once per call.
+    func useReset(_ provider: AIProvider, savedEmail: String?, grantID: String?) async -> ResetUseOutcome
 }
 
 public extension UsageFetching {
     func restartAutoPacing() async {}
     func nextRefreshDate() async -> Date? { nil }
+    func useReset(_ provider: AIProvider, savedEmail: String?, grantID: String?) async -> ResetUseOutcome {
+        ResetUseOutcome(didReset: false, message: "Resets cannot be used here.")
+    }
 }
 
 /// Serializes every credential mutation MenuSprite performs — token write-back and account

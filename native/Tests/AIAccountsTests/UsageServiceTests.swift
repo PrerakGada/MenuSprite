@@ -13,7 +13,7 @@ import Testing
     #expect(first.window("weekly")?.usedPercent == 77)
     let request = try #require(http.requests.first)
     #expect(request.method == "GET")
-    #expect(request.url.absoluteString == "https://api.anthropic.com/api/oauth/usage")
+    #expect(request.url.absoluteString == "https://api.anthropic.com/api/oauth/usage?cedar_ember=1")
     #expect(request.headers["Authorization"] == "Bearer access-1")
     #expect(request.headers["anthropic-beta"] == "oauth-2025-04-20")
     #expect(request.headers["User-Agent"] == "claude-code/2.1.268")
