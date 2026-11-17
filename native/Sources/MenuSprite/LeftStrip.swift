@@ -127,6 +127,9 @@ final class LeftStrip {
     /// until read; `end` is nil when Accessibility could not read them.
     private var menus: (start: CGFloat, end: CGFloat?)?
     private var statusLimit: CGFloat?
+    /// The menu bar's height read from its own window, for a space where the screen's visible frame
+    /// does not reserve it although macOS keeps the bar there. Nil when not needed or not found.
+    private var barWindowHeight: CGFloat?
     private var readGeneration = 0
     private var revealed = false
     private var menuOpen = false
@@ -138,8 +141,7 @@ final class LeftStrip {
         panel.level = .statusBar
         panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = false
         panel.isReleasedWhenClosed = false; panel.hidesOnDeactivate = false; panel.animationBehavior = .none
-        // No .fullScreenAuxiliary: a full-screen app has no menu bar for the strip to sit on.
-        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        joinSpaces()
         // Black like the Island, so sprites drawn for a dark bar (white numbers) stay readable.
         panel.appearance = NSAppearance(named: .darkAqua)
         pill.wantsLayer = true
@@ -199,7 +201,7 @@ final class LeftStrip {
     /// Places the strip for the current screen, app and sprite widths. Cheap enough to run on every
     /// sprite redraw: the menus and status items are read only when the app, space or screen changes.
     func relayout() {
-        guard let screen = NSScreen.main, let bar = Self.menuBar(on: screen), !buttons.isEmpty else { hide(); return }
+        guard let screen = NSScreen.main, let bar = Self.menuBar(on: screen, windowHeight: barWindowHeight), !buttons.isEmpty else { hide(); return }
         var limit = Self.notchLeftEdge(on: screen) ?? screen.frame.maxX
         if let statusLimit, statusLimit > bar.minX { limit = min(limit, statusLimit) }
         let start = menus?.start ?? Self.estimatedAppNameEnd(on: screen)
@@ -267,10 +269,13 @@ final class LeftStrip {
     /// Re-reads the frontmost app's menus and the leftmost status item. Menus are read again shortly
     /// after, because an app that has only just launched is still building its menu bar.
     private func refreshZone() {
+        joinSpaces()
+        readBarWindow()
         statusLimit = Self.leftmostStatusItem(on: NSScreen.main, excluding: panel.isVisible ? CGWindowID(panel.windowNumber) : nil)
         readGeneration += 1
         let generation = readGeneration
         relayout()
+        rejoinActiveSpace()
         guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
         for delay in [0.0, 0.5, 1.5] {
             Task { @MainActor [weak self] in
@@ -284,20 +289,74 @@ final class LeftStrip {
 
     private func applyMenus(_ frames: [CGRect]?) {
         guard let screen = NSScreen.main else { return }
+        // A space change is announced before the new space's menu bar is on screen; look again now.
+        readBarWindow()
         // Accessibility reports x in the same global space Cocoa uses; y is not needed.
         let onScreen = (frames ?? []).filter { $0.width > 0 && $0.minX >= screen.frame.minX - 1 && $0.maxX <= screen.frame.maxX + 1 }
         // The first two are the Apple menu and the app's bold name; those stay visible. Unreadable
         // menus fall back to the estimate rather than keeping the previous app's.
+        defer { rejoinActiveSpace() }
         guard onScreen.count >= 2 else { menus = nil; relayout(); return }
         menus = (onScreen[1].maxX, onScreen.count > 2 ? onScreen.dropFirst(2).map(\.maxX).max() : onScreen[1].maxX)
         relayout()
     }
 
-    /// The menu bar's rectangle, or nil when the bar is hidden (auto-hide, or a full-screen space).
-    private static func menuBar(on screen: NSScreen) -> NSRect? {
-        let height = screen.frame.maxY - screen.visibleFrame.maxY
+    /// macOS's *Automatically hide and show the menu bar* is Never or On Desktop Only, so a full-screen
+    /// app keeps its menu bar and the strip has something to sit on there.
+    private static var barStaysInFullScreen: Bool { UserDefaults.standard.bool(forKey: "AppleMenuBarVisibleInFullscreen") }
+
+    /// The strip joins full-screen spaces only while macOS keeps the menu bar in them. Seen on macOS 27.2
+    /// (13 Nov 2026): without `.fullScreenAuxiliary` a panel is put into the full-screen spaces that exist
+    /// when it is first shown and into none made later, so a strip up since login was missing from every
+    /// app taken full screen afterwards. Without the flag it is left to the desktop spaces, which is right
+    /// when the bar auto-hides in full screen.
+    private func joinSpaces() {
+        var behavior: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        if Self.barStaysInFullScreen { behavior.insert(.fullScreenAuxiliary) }
+        if panel.collectionBehavior != behavior { panel.collectionBehavior = behavior }
+    }
+
+    /// Shown, yet not in the space now in front: order it in again, which places it in the current spaces.
+    /// A net under `joinSpaces`, for a full-screen space the window server did not add the panel to.
+    private func rejoinActiveSpace() {
+        guard Self.barStaysInFullScreen, panel.isVisible, !panel.isOnActiveSpace else { return }
+        panel.orderOut(nil)
+        panel.orderFrontRegardless()
+    }
+
+    /// Reads the bar's height from its window only when macOS keeps the bar in full screen and the
+    /// visible frame does not show it; otherwise the visible frame is the answer and nothing is read.
+    private func readBarWindow() {
+        guard Self.barStaysInFullScreen, let screen = NSScreen.main, Self.menuBar(on: screen, windowHeight: nil) == nil else { barWindowHeight = nil; return }
+        barWindowHeight = Self.menuBarWindowHeight(on: screen)
+    }
+
+    /// The menu bar's rectangle, or nil when the bar is hidden (auto-hide on the desktop or in full screen).
+    private static func menuBar(on screen: NSScreen, windowHeight: CGFloat?) -> NSRect? {
+        var height = screen.frame.maxY - screen.visibleFrame.maxY
+        if height < 16, let windowHeight { height = windowHeight }
         guard height >= 16 else { return nil }
         return NSRect(x: screen.frame.minX, y: screen.frame.maxY - height, width: screen.frame.width, height: height)
+    }
+
+    /// The height of the window server's menu bar window where it is on screen along the top of this
+    /// screen. Bounds, level and owner only, like the status-item read below.
+    private static func menuBarWindowHeight(on screen: NSScreen) -> CGFloat? {
+        guard let primary = NSScreen.screens.first,
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+        let top = primary.frame.maxY - screen.frame.maxY
+        let menuLayer = Int(CGWindowLevelForKey(.mainMenuWindow))
+        for info in list {
+            guard (info[kCGWindowLayer as String] as? Int) == menuLayer,
+                  (info[kCGWindowOwnerName as String] as? String) == "Window Server",
+                  ((info[kCGWindowAlpha as String] as? Double) ?? 0) > 0,
+                  let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: bounds),
+                  abs(rect.minY - top) < 2, (16...60).contains(rect.height),
+                  abs(rect.minX - screen.frame.minX) < 2, abs(rect.width - screen.frame.width) < 2 else { continue }
+            return rect.height
+        }
+        return nil
     }
 
     private static func notchLeftEdge(on screen: NSScreen) -> CGFloat? {

@@ -32,8 +32,20 @@ over those menus, so the right side keeps its room for everything else.
 - **Reordering: drag a strip sprite** (press, move more than 3 pt; in the ⌘-for-menus mode too). The others slide aside; on release the order is
   written into the sprite list (`MonitoringStore.reorder`, only the strip's sprites swap places among the slots they
   hold), and only the strip is re-arranged — right-side items are not rebuilt. The list's ⋯ → Move up/down still works.
-- **Hidden** in full-screen spaces (the panel does not join them) and whenever the menu bar is not
-  reserved (auto-hide), measured from the screen's visible frame.
+- **Full screen follows the menu bar** (13 Nov 2026, Prerak: the strip was missing in full-screen apps on
+  macOS 27.2). When macOS keeps the menu bar in full screen (*Automatically hide and show the menu bar*:
+  Never or On Desktop Only, `AppleMenuBarVisibleInFullscreen`), the panel joins full-screen spaces
+  (`.fullScreenAuxiliary`) and the strip sits on the bar there. When the bar auto-hides in full screen the
+  panel stays out of those spaces. The setting is re-read on every app, space or screen change.
+  **What was wrong:** without the flag, macOS 27.2 puts a panel into the full-screen spaces that exist when
+  it is first shown and into none made afterwards (measured: the strip up since login sat in the desktop
+  space only; a relaunched one sat in both). So the strip vanished from any app taken full screen after
+  MenuSprite started. As a net, a strip that is shown but not in the space in front is ordered in again
+  (`rejoinActiveSpace`, `NSWindow.isOnActiveSpace`). **Not yet seen on screen**: check by taking an app
+  full screen while MenuSprite is running.
+- **Hidden** whenever the menu bar is not there (auto-hide), measured from the screen's visible frame; where
+  macOS keeps the bar in full screen and the visible frame does not show it, from the window server's own
+  menu bar window (bounds, level and owner only).
 - Clicks, the context menu and every board behave as on the right side: the same `SpriteMenuItem`
   draws into a strip button instead of a status item. Popovers opened from the strip get the process
   panels' outside-click and app-switch dismissal, because macOS only provides it for status items.
