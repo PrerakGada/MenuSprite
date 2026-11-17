@@ -79,11 +79,13 @@ public enum MagSafeLED: UInt8, Codable, Sendable {
     /// The connector's own slow error blink — amber; the LED has no red.
     case blinkAmber = 6
 
-    /// Green while the cable holds the level, amber while charging, blinking amber while the
-    /// Mac runs from its battery with the cable connected.
-    public static func desired(pluggedIn: Bool?, charging: Bool, amperage: Int?) -> MagSafeLED {
+    /// Green while the cable carries the Mac, amber while charging. A pack giving power with the cable
+    /// in is normal under heavy work: macOS caps the adapter (about 86 W on Nebula) and the battery
+    /// covers the rest. So it blinks only for `draining`, a discharge that is really wanted or
+    /// a level that has left the sailing range (Prerak, 1 Nov 2026).
+    public static func desired(pluggedIn: Bool?, charging: Bool, amperage: Int?, draining: Bool = false) -> MagSafeLED {
         guard pluggedIn == true else { return .system }
-        if let amperage, amperage < -50 { return .blinkAmber }
+        if draining, let amperage, amperage < -50 { return .blinkAmber }
         if charging || (amperage ?? 0) > 50 { return .amber }
         return .green
     }
@@ -108,5 +110,30 @@ public enum Sailing {
         guard band > 0, let percent, percent < limit else { return (limit, false) }
         if percent < limit - band || recharging { return (limit, true) }
         return (max(1, percent), false)
+    }
+
+    /// Whether a pack giving power counts as a real discharge for the MagSafe light. Inside the sailing
+    /// range it does not: that range exists to absorb what heavy work borrows. Below it the cable
+    /// is losing, and that is worth a blink. With no limit on there is no range to leave.
+    public static func isRealDrain(discharging: Bool, limit: Int?, band: Int, percent: Int?) -> Bool {
+        if discharging { return true }
+        guard let limit, let percent else { return false }
+        return percent < limit - max(0, band)
+    }
+
+    /// A dip this far below the hold is real use the cable could not cover, not a rounding of the
+    /// shown level, so the hold comes down to it rather than macOS recharging the difference.
+    public static let holdTolerance = 2
+
+    /// The level held above the limit, decided once and left alone while plugged in. Following the
+    /// reading either way moved macOS's limit: up ratchets to full (10 Oct), and down restarts a drain,
+    /// because macOS pauses at the limit and the shown level then rounds one lower. On 29–30 Oct that
+    /// walked a cabled Mac from 66 to 60 over 16 hours, one step at a time. A missed reading is not an
+    /// unplug, so it keeps the hold.
+    public static func hold(current: Int?, percent: Int?, pluggedIn: Bool?, above: Bool) -> Int? {
+        guard let percent, let pluggedIn else { return current }
+        guard pluggedIn, above else { return nil }
+        guard let current else { return percent }
+        return current - percent > holdTolerance ? percent : current
     }
 }

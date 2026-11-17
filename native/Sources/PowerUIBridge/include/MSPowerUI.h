@@ -19,6 +19,8 @@ NS_ASSUME_NONNULL_BEGIN
 /// The values PowerUI itself accepts from a client.
 + (NSArray<NSNumber *> *)availableLimits;
 + (BOOL)setLimit:(NSInteger)percent error:(NSError * _Nullable * _Nullable)error;
+/// What macOS says charging is doing, in its own words ("PausedForMCL", "ChargingUpForGauging"), or nil.
++ (nullable NSString *)chargingStateName;
 @end
 
 NS_ASSUME_NONNULL_END

@@ -140,6 +140,11 @@ public final class BatteryHardware: PowerHardware {
     /// The pack's own state of charge, which powerd compares a charge limit against. The percentage
     /// macOS shows (`BUIC`) runs ahead of it near full — 91% shown at 89% on 10 Oct 2026 — so a limit
     /// set to the shown level still charges. Registry-only, readable without root.
+    /// ⚠️ On Nebula (macOS 27.0.1) this returns nil: `StateOfCharge` sits on the `AppleSmartBatteryPack`
+    /// child, not here, so the hold has always used the shown level. Do not "fix" that by reading the
+    /// child: measured 28 Oct 2026, powerd *drains* while the shown level is above its limit even after
+    /// the pack is below it (limit 66, shown 67, pack 66 → 64 at 2–4.5 A). Only charging stops on the
+    /// pack's level. A hold below the shown level runs the Mac off the battery. `docs/charge-limit.md`.
     public static func stateOfCharge() -> Int? {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
         guard service != 0 else { return nil }
@@ -148,6 +153,8 @@ public final class BatteryHardware: PowerHardware {
         guard let soc = (data?["StateOfCharge"] as? NSNumber)?.intValue, (1...100).contains(soc) else { return nil }
         return soc
     }
+    /// One SMC float sensor, such as `PSTR`, system power in watts.
+    public func sensor(_ key: String) -> Double? { float(key) }
     public func batteryFlow() -> (charging: Bool, amperage: Int)? {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
         guard service != 0 else { return nil }

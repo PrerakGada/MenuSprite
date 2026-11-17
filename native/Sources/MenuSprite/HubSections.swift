@@ -273,8 +273,7 @@ struct HubPowerSection: View {
 
     var body: some View {
         if let processes = model.processes, processes.kind == .power {
-            EnergyBoardHost(monitoring: monitoring, processes: processes, power: power,
-                            showPower: { close(); actions.openPowerControls() })
+            EnergyBoardHost(monitoring: monitoring, processes: processes, power: power)
         } else {
             Color.clear
         }
@@ -285,11 +284,10 @@ private struct EnergyBoardHost: NSViewControllerRepresentable {
     let monitoring: MonitoringStore
     let processes: MemoryBoardStore
     let power: PowerStore
-    let showPower: () -> Void
 
     func makeNSViewController(context: Context) -> EnergyBoardController {
         EnergyBoardController(monitoring: monitoring, processes: processes, power: power, id: nil, embedded: true,
-                              configure: {}, showPower: showPower, close: {})
+                              configure: {}, close: {})
     }
     func updateNSViewController(_ controller: EnergyBoardController, context: Context) {}
     static func dismantleNSViewController(_ controller: EnergyBoardController, coordinator: ()) {

@@ -10,9 +10,12 @@ final class EnergyDocumentView: NSView {
     var enabled = true
     var maximumAge: TimeInterval = 8
     var reducedMotion = false
-    var limitExpanded = false
-    var optionsExpanded = false
-    var chartVisibility = [true, true, true]
+    /// Power used, then battery level.
+    var chartVisibility = [true, true]
+    /// The period both charts show.
+    var historyRange = HistoryRange.hours24
+    /// View all: every app and background process rather than the fixed card.
+    var appsExpanded = false
     var showFlow = true
     /// Render harness only: where the limit handle sits when no limit is on.
     var previewLimit: Int?
@@ -30,7 +33,11 @@ final class EnergyDocumentView: NSView {
     private let blue = NSColor(red: 0.39, green: 0.58, blue: 0.97, alpha: 1)
     private let green = NSColor(red: 0.42, green: 0.79, blue: 0.52, alpha: 1)
     private let amber = NSColor(red: 0.80, green: 0.66, blue: 0.38, alpha: 1)
-    private let teal = NSColor(red: 0.38, green: 0.74, blue: 0.68, alpha: 1)
+    private let cyan = NSColor(red: 0.36, green: 0.80, blue: 0.86, alpha: 1)
+    private let slate = NSColor(red: 0.58, green: 0.61, blue: 0.68, alpha: 1)
+    /// Power Used's two series, checked with the palette validator in both appearances.
+    private let chartViolet = NSColor(red: 0x8F / 255, green: 0x6C / 255, blue: 0xEB / 255, alpha: 1)
+    private let chartAmber = NSColor(red: 0xBC / 255, green: 0x86 / 255, blue: 0x26 / 255, alpha: 1)
     private let barGreen = NSColor(red: 0.15, green: 0.57, blue: 0.30, alpha: 1)
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { true }
@@ -44,7 +51,7 @@ final class EnergyDocumentView: NSView {
     var previewFlow: EnergyFlow?
     var flow: EnergyFlow { previewFlow ?? EnergyFlow(readings: monitoring.readings, maximumAge: maximumAge) }
     /// Something worth reading (a failed write, another battery app). Routine state is the bar's icons.
-    private var issue: String? { power.notice ?? power.batteryControlReason ?? helperOffer }
+    private var issue: String? { power.notice ?? power.batteryControlReason ?? power.calibrationNote ?? helperOffer }
     /// Without the helper macOS still takes 80–100% in 5% steps, so nothing is blocked; say once what turning it on adds.
     private var helperOffer: String? {
         guard let action = power.helperActionTitle, !power.helperInstalled else { return nil }
@@ -52,22 +59,32 @@ final class EnergyDocumentView: NSView {
     }
     /// The warning row turns the helper on when that is what it is asking for.
     private var issueOffersHelper: Bool { helperOffer != nil && issue == helperOffer }
-    private var issueRect: NSRect { NSRect(x: 12, y: 44, width: bounds.width - 24, height: 38) }
-    var limitOrigin: CGFloat { 48 + (issue == nil ? 0 : 36) }
-    var optionsOrigin: CGFloat { limitOrigin + (limitExpanded ? 186 : 0) }
-    var flowRect: NSRect { NSRect(x: 0, y: optionsOrigin + (optionsExpanded ? 104 : 0), width: bounds.width, height: showFlow ? flowLayout(flow, top: 0).height : 0) }
-    private var appsTop: CGFloat { flowRect.maxY + (showFlow ? 8 : 0) }
+    /// A fixed line under the bar: what the battery is doing, or what needs attention. It is always
+    /// there, so a warning coming and going moves nothing.
+    private var issueRect: NSRect { NSRect(x: 12, y: 44, width: bounds.width - 24, height: 34) }
+    private let statusBottom: CGFloat = 82
+    static let flowHeight: CGFloat = 204
+    var flowRect: NSRect { NSRect(x: 0, y: statusBottom, width: bounds.width, height: showFlow ? Self.flowHeight : 0) }
+    /// Render harness only: an adapter or histories to draw instead of the live ones.
+    var previewAdapter: PowerAdapterInfo?
+    var previewHistory: [BatteryHistoryPoint]?
+    var previewPower: [PowerSlot]?
+    private var adapter: PowerAdapterInfo? { previewAdapter ?? power.powerAdapter }
+    private var adapterRect: NSRect { NSRect(x: 12, y: flowRect.maxY + (showFlow ? 6 : 0), width: bounds.width - 24, height: 72) }
+    private var appsTop: CGFloat { adapterRect.maxY + 8 }
+    private static let rowHeight: CGFloat = 36
+    /// Rows in the closed apps card, the last being Background.
+    private static let appSlots = 6
     private var appsRect: NSRect {
-        let layout = appsLayout
-        let height: CGFloat = layout.rows.isEmpty ? 50 : layout.bottom - appsTop + 26 + (processes.notice == nil ? 0 : 17)
-        return NSRect(x: 12, y: appsTop, width: bounds.width - 24, height: height)
+        let rows = appsExpanded ? max(Self.appSlots, appsLayout.rows.count + 1) : Self.appSlots
+        return NSRect(x: 12, y: appsTop, width: bounds.width - 24, height: 42 + CGFloat(rows) * Self.rowHeight + 30)
     }
-    private var chartRects: [NSRect] {
-        var y = appsRect.maxY + 12
-        return chartVisibility.map { visible in
-            let rect = NSRect(x: 12, y: y, width: bounds.width - 24, height: visible ? 148 : 0)
-            if visible { y += 160 }; return rect
-        }
+    private var chartsTop: CGFloat { appsRect.maxY + 12 }
+    private var hasCharts: Bool { chartVisibility[0] || chartVisibility[1] }
+    var rangeFrame: NSRect { NSRect(x: 12, y: chartsTop, width: bounds.width - 24, height: 26) }
+    private var batteryRect: NSRect { NSRect(x: 12, y: chartsTop + (hasCharts ? 34 : 0), width: bounds.width - 24, height: chartVisibility[1] ? 196 : 0) }
+    private var powerRect: NSRect {
+        NSRect(x: 12, y: batteryRect.maxY + (chartVisibility[1] ? 12 : 0), width: bounds.width - 24, height: chartVisibility[0] ? 186 : 0)
     }
     /// macOS's battery menu lists "Apps Using Significant Energy"; this is the CPU-energy
     /// equivalent: an app shows once it draws at least this much.
@@ -75,17 +92,16 @@ final class EnergyDocumentView: NSView {
     /// Panel width wherever the dashboard is shown: wide enough for the flow's category pills
     /// beside the sources and the Mac (was 430 before the categories, 29 Sep).
     nonisolated static let preferredWidth: CGFloat = 560
-    // MARK: Categories — where the system figure goes, and the apps list grouped the same way
+    // MARK: Foreground and background
 
     /// Info.plist facts per app bundle, read once while the dashboard lives.
     private var bundleFacts: [String: BundleFacts?] = [:]
-    func category(of consumer: MemoryConsumer) -> PowerCategory {
-        guard let path = consumer.bundlePath else { return PowerCategories.classify(consumer, facts: nil) }
+    private func side(of consumer: MemoryConsumer) -> PowerSide {
+        guard let path = consumer.bundlePath else { return PowerSides.classify(consumer, facts: nil) }
         if bundleFacts[path] == nil { bundleFacts[path] = .some(BundleFacts.read(bundlePath: path)) }
-        return PowerCategories.classify(consumer, facts: bundleFacts[path] ?? nil)
+        return PowerSides.classify(consumer, facts: bundleFacts[path] ?? nil)
     }
-    struct AppSection { let category: PowerCategory; let total: Double; let rows: [ProcessConsumerRate] }
-    private struct Insight { let key: String; let breakdown: PowerBreakdown; let sections: [AppSection] }
+    private struct Insight { let key: String; let breakdown: PowerBreakdown; let foreground: [ProcessConsumerRate]; let background: [ProcessConsumerRate]; let backgroundWatts: Double }
     private var insightCache: Insight?
     /// Render harness only: a made-up breakdown to go with `previewFlow`.
     var previewBreakdown: PowerBreakdown?
@@ -95,47 +111,48 @@ final class EnergyDocumentView: NSView {
         let system: Double = f.system ?? -1, outside: Double = f.difference ?? -1
         let key = "\(processes.sampleCount)|\(rows.count)|\(system)|\(outside)"
         if let insightCache, insightCache.key == key { return insightCache }
-        var totals: [PowerCategory: Double] = [:], grouped: [PowerCategory: [ProcessConsumerRate]] = [:]
-        var categories: [String: PowerCategory] = [:]
-        for row in rows {
-            let kind = category(of: row.consumer); categories[row.id] = kind
-            totals[kind, default: 0] += row.value
-        }
-        for row in rows.prefix(30) where row.value >= Self.significantWatts { grouped[categories[row.id] ?? .apps, default: []].append(row) }
-        var sections: [AppSection] = []
-        for (kind, members) in grouped { sections.append(AppSection(category: kind, total: totals[kind] ?? 0, rows: members)) }
-        sections.sort { a, b in a.total == b.total ? a.category.rawValue < b.category.rawValue : a.total > b.total }
-        let breakdown = PowerBreakdown.make(system: f.system, outside: f.difference, rows: rows) { categories[$0.id] ?? .apps }
-        let result = Insight(key: key, breakdown: breakdown, sections: sections)
+        var sides: [String: PowerSide] = [:]
+        for row in rows { sides[row.id] = side(of: row.consumer) }
+        let background = rows.filter { sides[$0.id] == .background }
+        let result = Insight(key: key, breakdown: PowerBreakdown.make(system: f.system, outside: f.difference, rows: rows) { [weak self] in self?.side(of: $0) ?? .background },
+                             foreground: rows.filter { sides[$0.id] == .foreground && $0.value >= Self.significantWatts },
+                             background: background.filter { $0.value >= Self.significantWatts }, backgroundWatts: background.reduce(0) { $0 + $1.value })
         insightCache = result; return result
     }
     var breakdown: PowerBreakdown { previewBreakdown ?? insight.breakdown }
-    var appSections: [AppSection] { insight.sections }
     private struct AppsLayout {
-        var headers: [(section: AppSection, y: CGFloat)] = []
         var rows: [(row: ProcessConsumerRate, y: CGFloat, height: CGFloat, indent: CGFloat)] = []
-        var bottom: CGFloat
+        var backgroundY: CGFloat = 0
+        var hidden = 0
     }
-    /// A header per category, its apps under it by energy, an opened group's members under the group.
+    /// Rows have one height and the Background row one place, so a new app changes a line, never the card.
     private var appsLayout: AppsLayout {
-        var y = appsTop + 42, layout = AppsLayout(bottom: 0)
-        for (index, section) in appSections.enumerated() {
-            if index > 0 { y += 6 }
-            layout.headers.append((section, y)); y += 24
-            for row in section.rows {
-                let items = [(row, 0)] + (processes.expanded.contains(row.id) ? row.members.map { ($0, 1) } : [])
-                for (item, depth) in items {
-                    let height: CGFloat = item.consumer.presentation.subtitle == nil ? 26 : 40
-                    layout.rows.append((item, y, height, CGFloat(depth) * 18)); y += height
-                }
-            }
+        func flattened(_ rows: [ProcessConsumerRate]) -> [(ProcessConsumerRate, CGFloat)] {
+            rows.flatMap { row in [(row, CGFloat(0))] + (processes.expanded.contains(row.id) ? row.members.map { ($0, CGFloat(18)) } : []) }
         }
-        layout.bottom = y
+        let foreground = flattened(insight.foreground), background = flattened(insight.background)
+        var layout = AppsLayout()
+        let first = appsTop + 42
+        if !appsExpanded {
+            layout.hidden = max(0, foreground.count - (Self.appSlots - 1)) + background.count
+            for (index, item) in foreground.prefix(Self.appSlots - 1).enumerated() {
+                layout.rows.append((item.0, first + CGFloat(index) * Self.rowHeight, Self.rowHeight, item.1))
+            }
+            layout.backgroundY = first + CGFloat(Self.appSlots - 1) * Self.rowHeight
+            return layout
+        }
+        var y = first
+        for item in foreground { layout.rows.append((item.0, y, Self.rowHeight, item.1)); y += Self.rowHeight }
+        layout.backgroundY = y; y += Self.rowHeight
+        for item in background { layout.rows.append((item.0, y, Self.rowHeight, item.1)); y += Self.rowHeight }
         return layout
     }
+    var offersViewAll: Bool { appsExpanded || appsLayout.hidden > 0 }
+    var viewAllTitle: String { appsExpanded ? "Show less" : "View all (\(appsLayout.hidden) more)" }
+    var viewAllFrame: NSRect { NSRect(x: appsRect.maxX - 156, y: appsRect.maxY - 25, width: 142, height: 18) }
     var processRowLayout: [(row: ProcessConsumerRate, y: CGFloat, height: CGFloat)] { processRows.map { ($0.row, $0.y, $0.height) } }
     private var processRows: [(row: ProcessConsumerRate, y: CGFloat, height: CGFloat, indent: CGFloat)] { appsLayout.rows }
-    var requiredHeight: CGFloat { enabled ? max(appsRect.maxY, chartRects.map(\.maxY).max() ?? 0) + 18 : 155 }
+    var requiredHeight: CGFloat { enabled ? max(appsRect.maxY, batteryRect.maxY, powerRect.maxY) + 18 : 155 }
     func visibleIconConsumers(in visible: NSRect) -> Set<String> {
         guard enabled else { return [] }
         var ids: Set<String> = []
@@ -144,7 +161,7 @@ final class EnergyDocumentView: NSView {
         }
         // A heavy app's pill in the flow carries its icon.
         if showFlow && visible.intersects(flowRect) {
-            for entry in breakdown.entries { if case .app(let id, _, _, _) = entry.kind { ids.insert(id) } }
+            for entry in breakdown.entries { if case .app(let id, _, _) = entry.kind { ids.insert(id) } }
         }
         return ids
     }
@@ -153,6 +170,7 @@ final class EnergyDocumentView: NSView {
         self.monitoring = monitoring; self.processes = processes; self.power = power
         super.init(frame: NSRect(x: 0, y: 0, width: Self.preferredWidth, height: 1100))
         setAccessibilityElement(true); setAccessibilityRole(.group); setAccessibilityLabel("Battery and power dashboard")
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
     }
     required init?(coder: NSCoder) { fatalError() }
     private func text(_ value: String, _ rect: NSRect, size: CGFloat = 12, weight: NSFont.Weight = .regular,
@@ -302,46 +320,269 @@ final class EnergyDocumentView: NSView {
             return
         }
         let current = flow
-        if dirtyRect.minY < limitOrigin {
+        if dirtyRect.minY < statusBottom {
             drawBatteryBar(current)
             if let issue {
-                symbol("exclamationmark.triangle.fill", in: NSRect(x: 16, y: 50, width: 13, height: 13), color: .systemOrange)
-                text(issue, NSRect(x: 35, y: 47, width: bounds.width - 51, height: 32), size: 10.5, weight: .medium, color: muted, wrap: true)
+                symbol("exclamationmark.triangle.fill", in: NSRect(x: 16, y: 49, width: 13, height: 13), color: .systemOrange)
+                text(issue, NSRect(x: 35, y: 46, width: bounds.width - 51, height: 32), size: 10.5, weight: .medium, color: muted, wrap: true)
+            } else {
+                text(controlStatus, NSRect(x: 16, y: 49, width: bounds.width - 32, height: 16), size: 11, weight: .medium, color: muted)
             }
-        }
-        if limitExpanded { card(NSRect(x: 12, y: limitOrigin, width: bounds.width - 24, height: 174)) }
-        if optionsExpanded { card(NSRect(x: 12, y: optionsOrigin, width: bounds.width - 24, height: 92)) }
-        for case let button as NSButton in subviews where button.tag == 900 && !button.isHidden {
-            card(button.frame, radius: button.frame.height / 2)
         }
         if showFlow && flowRect.intersects(dirtyRect) { drawCachedFlow(current) }
         drawApps(dirtyRect)
-        let values = [current.system, current.temperature, current.charge]
-        let titles = ["Power Consumption", "Battery Temperature", "Battery Level"]
-        let units = ["W", "°C", "%"]
-        for index in 0..<3 where chartVisibility[index] {
-            let rect = chartRects[index]
-            guard rect.intersects(dirtyRect) else { continue }
-            card(rect)
-            text(titles[index], NSRect(x: 26, y: rect.minY + 12, width: 224, height: 24), size: 14, weight: .semibold)
-            let value = values[index].map { String(format: index == 2 ? "%.0f %@" : "%.1f %@", $0, units[index]) } ?? "—"
-            text(value, NSRect(x: bounds.width - 141, y: rect.minY + 8, width: 116, height: 31), size: 22, weight: .bold, alignment: .right, digits: true)
-            drawChartPlot(index)
-            drawChartReference(index, rect: rect, showLabel: values[index] != nil)
-            let points = monitoring.history[chartIDs[index]] ?? []
-            let latest = points.last.map { Int(Date().timeIntervalSince($0.time)) } ?? -1
-            let time = latest >= 0 ? "\(points.count) samples · latest \(latest)s ago" : "Waiting for samples"
-            text(time, NSRect(x: 26, y: rect.maxY - 20, width: 210, height: 14), size: 9, color: muted)
-            if values[index] == nil {
-                text("Reading unavailable", NSRect(x: bounds.width - 163, y: rect.maxY - 20, width: 136, height: 14), size: 9, color: muted, alignment: .right)
-            }
+        drawAdapter(dirtyRect, current)
+        drawBattery(dirtyRect)
+        drawPower(dirtyRect)
+    }
+    // MARK: Power adapter
+
+    /// One line: what it is on the left, in colour what it is doing on the right. The detail is in its tip.
+    private func drawAdapter(_ dirtyRect: NSRect, _ current: EnergyFlow) {
+        let r = adapterRect
+        guard r.intersects(dirtyRect) else { return }
+        card(r, radius: 20)
+        let tile = NSRect(x: r.minX + 12, y: r.minY + 12, width: 48, height: 48)
+        let tint = adapter == nil ? amber : green
+        tint.withAlphaComponent(dark ? 0.24 : 0.20).setFill()
+        NSBezierPath(roundedRect: tile, xRadius: 13, yRadius: 13).fill()
+        symbol(adapter == nil ? batterySymbol(current.charge) : "powerplug.fill", in: tile.insetBy(dx: 12, dy: 13), color: tint)
+        let left = tile.maxX + 12
+        guard let adapter else {
+            text("On battery", NSRect(x: left, y: r.minY + 15, width: 200, height: 21), size: 15, weight: .semibold)
+            text("No adapter connected", NSRect(x: left, y: r.minY + 38, width: 200, height: 16), size: 11, color: muted)
+            return
+        }
+        let heading = (adapter.watts.map { "\($0) W " } ?? "") + (adapter.name ?? (adapter.brand.map { "\($0) charger" } ?? "USB-C PD"))
+        text(heading, NSRect(x: left, y: r.minY + 15, width: 180, height: 21), size: 15, weight: .semibold, digits: true)
+        let place = [adapter.port, adapter.cableVendor.map { "\($0) cable" }].compactMap { $0 }.joined(separator: " · ")
+        text(place, NSRect(x: left, y: r.minY + 38, width: 180, height: 16), size: 11, color: muted)
+        // The charger's voltage steps, the one it is running at lit.
+        let right = r.maxX - 14, chipWidth: CGFloat = 40, chipGap: CGFloat = 5
+        let steps = adapter.offers.map(\.volts)
+        var x = right - CGFloat(steps.count) * (chipWidth + chipGap) + chipGap
+        let startX = x
+        for volts in steps {
+            let chip = NSRect(x: x, y: r.minY + 12, width: chipWidth, height: 20)
+            let on = volts == adapter.volts
+            let path = NSBezierPath(roundedRect: chip, xRadius: 10, yRadius: 10)
+            if on { green.setFill(); path.fill() } else { hairline.setStroke(); path.lineWidth = 1; path.stroke() }
+            text("\(Int(volts)) V", NSRect(x: chip.minX, y: chip.minY + 3, width: chip.width, height: 14), size: 10, weight: on ? .bold : .medium, color: on ? .black : muted, alignment: .center, digits: true)
+            x += chipWidth + chipGap
+        }
+        // How much of the charger is in use: green, amber when it is nearly at its limit.
+        let barLeft = steps.isEmpty ? right - 200 : startX, used = max(0, current.adapter ?? 0)
+        let share = min(1, used / Double(max(1, adapter.watts ?? 100)))
+        let track = NSRect(x: barLeft, y: r.minY + 42, width: max(60, right - barLeft - 88), height: 7)
+        surface.setFill(); NSBezierPath(roundedRect: track, xRadius: 3.5, yRadius: 3.5).fill()
+        (share >= 0.85 ? amber : green).setFill()
+        NSBezierPath(roundedRect: NSRect(x: track.minX, y: track.minY, width: max(7, track.width * share), height: track.height), xRadius: 3.5, yRadius: 3.5).fill()
+        text(String(format: "%.0f W in use", used), NSRect(x: track.maxX + 8, y: r.minY + 37, width: right - track.maxX - 8, height: 16), size: 11, weight: .medium, alignment: .right, digits: true)
+    }
+    /// The small print of the adapter card, for whoever wants it.
+    private var adapterTip: String {
+        guard let adapter else { return "" }
+        var lines = [adapter.title]
+        if let negotiated = adapter.negotiated { lines.append("Running at \(negotiated)") }
+        if let offers = adapter.offersText { lines.append("Offers \(offers)") }
+        for (name, value) in [("Model", adapter.model), ("Serial", adapter.serial), ("Hardware", adapter.hardware), ("Firmware", adapter.firmware)] {
+            if let value { lines.append("\(name) \(value)") }
+        }
+        if !adapter.hasIdentity { lines.append("This charger does not tell macOS its brand or model.") }
+        return lines.joined(separator: "\n")
+    }
+    // MARK: History charts
+
+    private var batteryCache: (key: String, value: BatteryHistorySummary)?
+    private var powerCache: (key: String, value: PowerHistorySummary)?
+    /// Worked out once a minute or when new data arrives, not on every frame.
+    private var batterySummary: BatteryHistorySummary {
+        let points = previewHistory ?? power.history.points
+        let key = "\(historyRange)|\(points.count)|\(Int(Date().timeIntervalSince1970 / 60))"
+        if let batteryCache, batteryCache.key == key { return batteryCache.value }
+        let value = BatteryHistory.summary(points, bars: historyRange.bars(.battery))
+        batteryCache = (key, value); return value
+    }
+    private var powerSummary: PowerHistorySummary {
+        let slots = previewPower ?? power.powerHistory.slots
+        let key = "\(historyRange)|\(slots.count)|\(slots.last?.seconds ?? 0)"
+        if let powerCache, powerCache.key == key { return powerCache.value }
+        let value = PowerHistory.summary(slots, bars: historyRange.bars(.power))
+        powerCache = (key, value); return value
+    }
+    private var batteryPlot: NSRect { NSRect(x: batteryRect.minX + 14, y: batteryRect.minY + 44, width: batteryRect.width - 64, height: 108) }
+    private var powerPlot: NSRect { NSRect(x: powerRect.minX + 14, y: powerRect.minY + 44, width: powerRect.width - 64, height: 100) }
+    /// The bar under the pointer, on chart 0 (power) or 1 (battery).
+    private var hovered: (chart: Int, bar: Int)?
+    private static let dayFormat: DateFormatter = { let f = DateFormatter(); f.setLocalizedDateFormatFromTemplate("EEE d MMM"); return f }()
+    private static let hourFormat: DateFormatter = { let f = DateFormatter(); f.setLocalizedDateFormatFromTemplate("EEE d MMM j a"); return f }()
+    private static let minuteFormat: DateFormatter = { let f = DateFormatter(); f.setLocalizedDateFormatFromTemplate("EEE j:mm a"); return f }()
+    private func moment(_ start: Date, _ end: Date) -> String {
+        let length = end.timeIntervalSince(start)
+        return (length >= 86000 ? Self.dayFormat : length >= 3600 ? Self.hourFormat : Self.minuteFormat).string(from: start)
+    }
+    private func durationText(_ seconds: TimeInterval) -> String {
+        let minutes = Int(seconds / 60)
+        return minutes < 60 ? "\(minutes) min" : minutes < 6000 ? "\(minutes / 60) h \(minutes % 60) min" : "\(minutes / 60) h"
+    }
+    private func energyText(_ wattHours: Double) -> String {
+        wattHours >= 1000 ? String(format: "%.2f kWh", wattHours / 1000) : String(format: wattHours >= 10 ? "%.0f Wh" : "%.1f Wh", wattHours)
+    }
+    private func wattsText(_ value: Double?) -> String { value.map { String(format: $0 >= 10 ? "%.0f W" : "%.1f W", $0) } ?? "—" }
+    /// The label under a bar, if this bar starts one: hours in short periods, days in long ones.
+    private func axisLabel(_ start: Date) -> String? {
+        let calendar = Calendar.current, hour = calendar.component(.hour, from: start), minute = calendar.component(.minute, from: start)
+        guard minute == 0 else { return nil }
+        switch historyRange {
+        case .hours24, .hours48:
+            guard hour % (historyRange == .hours48 ? 6 : 3) == 0 else { return nil }
+            return hour == 0 ? "12 AM" : hour == 12 ? "12 PM" : "\(hour % 12)"
+        case .thisWeek, .days7:
+            guard hour == 0 else { return nil }
+            return calendar.shortWeekdaySymbols[calendar.component(.weekday, from: start) - 1]
+        case .thisMonth, .days30:
+            let day = calendar.component(.day, from: start)
+            guard hour == 0, day == 1 || (day % 5 == 0 && day < 30) else { return nil }
+            return "\(day)"
         }
     }
-    private let chartIDs = ["sensor.PSTR", "battery.temperature", "battery.charge"]
+    private func chartHeading(_ title: String, _ rect: NSRect, _ detail: String) {
+        card(rect)
+        text(title, NSRect(x: 26, y: rect.minY + 11, width: 130, height: 22), size: 14, weight: .semibold)
+        text(detail, NSRect(x: 150, y: rect.minY + 14, width: rect.maxX - 164, height: 18), size: 11.5, weight: .medium, alignment: .right, digits: true)
+    }
+    private func drawAxis(_ plot: NSRect, marks: [(CGFloat, String)], starts: [Date]) {
+        let step = plot.width / CGFloat(max(1, starts.count))
+        for (share, label) in marks {
+            let y = plot.maxY - plot.height * share
+            hairline.setFill(); NSRect(x: plot.minX, y: y, width: plot.width, height: 1).fill()
+            text(label, NSRect(x: plot.maxX + 6, y: y - 7, width: 44, height: 14), size: 10, color: muted, digits: true)
+        }
+        var lastRight: CGFloat = 0
+        for (index, start) in starts.enumerated() {
+            guard let label = axisLabel(start) else { continue }
+            let x = plot.minX + CGFloat(index) * step
+            hairline.setFill(); NSRect(x: x, y: plot.minY, width: 1, height: plot.height + 22).fill()
+            guard x >= lastRight else { continue }
+            text(label, NSRect(x: x + 3, y: plot.maxY + 9, width: 40, height: 13), size: 10, color: muted)
+            lastRight = x + 36
+        }
+    }
+    private func drawBar(_ rect: NSRect) {
+        let radius = min(rect.width / 2, 2)
+        NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+    }
+    /// Bars of the level, shaded and underlined while on power, as macOS's own chart.
+    private func drawBattery(_ dirtyRect: NSRect) {
+        guard chartVisibility[1], batteryRect.intersects(dirtyRect) else { return }
+        let r = batteryRect, plot = batteryPlot, summary = batterySummary, bars = summary.bars
+        var detail = "Charged \(summary.charged)%  ·  Drained \(summary.drained)%  ·  On power \(durationText(summary.onPowerSeconds))"
+        if let hovered, hovered.chart == 1, bars.indices.contains(hovered.bar) {
+            let bar = bars[hovered.bar]
+            detail = moment(bar.start, bar.end) + "  ·  " + (bar.percent.map { "\($0)%  ·  \(bar.onPower ? "on power" : "on battery")" } ?? "no record")
+        }
+        chartHeading("Battery Level", r, summary.isEmpty ? "" : detail)
+        if summary.isEmpty {
+            text("Collecting battery history. The first fill reads macOS's power log and takes about a minute.", NSRect(x: 26, y: plot.midY - 9, width: r.width - 28, height: 18), size: 11, color: muted, alignment: .center)
+            return
+        }
+        let step = plot.width / CGFloat(bars.count)
+        func x(_ index: Int) -> CGFloat { plot.minX + CGFloat(index) * step }
+        // Runs of bars on power: the shade behind the bars and the strip under them.
+        var runs: [Range<Int>] = [], start: Int?
+        for index in bars.indices {
+            let on = bars[index].percent != nil && bars[index].onPower
+            if on, start == nil { start = index }
+            if !on, let begun = start { runs.append(begun..<index); start = nil }
+        }
+        if let start { runs.append(start..<bars.count) }
+        for run in runs {
+            green.withAlphaComponent(dark ? 0.20 : 0.16).setFill()
+            NSRect(x: x(run.lowerBound), y: plot.minY, width: CGFloat(run.count) * step, height: plot.height).fill()
+        }
+        drawAxis(plot, marks: [(0, "0%"), (0.5, "50%"), (1, "100%")], starts: bars.map(\.start))
+        let gap: CGFloat = step > 8 ? 2 : 1.5
+        for (index, bar) in bars.enumerated() {
+            guard let percent = bar.percent else { continue }
+            let height = max(2, plot.height * CGFloat(percent) / 100), width = max(1.5, step - gap)
+            let lit = hovered.map { $0.chart == 1 && $0.bar == index } ?? false
+            let base: NSColor = percent <= 10 ? .systemRed : .systemGreen
+            (hovered?.chart == 1 && !lit ? base.withAlphaComponent(0.6) : base).setFill()
+            drawBar(NSRect(x: x(index) + (step - width) / 2, y: plot.maxY - height, width: width, height: height))
+        }
+        for run in runs {
+            let strip = NSRect(x: x(run.lowerBound), y: plot.maxY + 3, width: max(3, CGFloat(run.count) * step - 1), height: 3)
+            NSColor.systemGreen.setFill(); NSBezierPath(roundedRect: strip, xRadius: 1.5, yRadius: 1.5).fill()
+        }
+    }
+    /// Energy per bar, split into what came from the adapter and what came from the battery.
+    private func drawPower(_ dirtyRect: NSRect) {
+        guard chartVisibility[0], powerRect.intersects(dirtyRect) else { return }
+        let r = powerRect, plot = powerPlot, summary = powerSummary, bars = summary.bars
+        var detail = "Used \(energyText(summary.wattHours))  ·  \(energyText(summary.batteryWattHours)) from battery  ·  Avg \(wattsText(summary.average))  ·  Peak \(wattsText(summary.peak))"
+        if let hovered, hovered.chart == 0, bars.indices.contains(hovered.bar) {
+            let bar = bars[hovered.bar]
+            detail = moment(bar.start, bar.end) + "  ·  " + (bar.seconds > 0 ? "\(energyText(bar.wattHours))  ·  Avg \(wattsText(bar.average))  ·  Min \(wattsText(bar.minimum))  ·  Max \(wattsText(bar.maximum))" : "no record")
+        }
+        chartHeading("Power Used", r, summary.isEmpty ? "" : detail)
+        if summary.isEmpty {
+            text("Recording starts now. The first bar appears within a minute.", NSRect(x: 26, y: plot.midY - 9, width: r.width - 28, height: 18), size: 11, color: muted, alignment: .center)
+            return
+        }
+        let top = EnergyChart.niceCeiling(bars.map(\.wattHours).max() ?? 0)
+        drawAxis(plot, marks: [(0, "0"), (0.5, energyText(top / 2)), (1, energyText(top))], starts: bars.map(\.start))
+        let step = plot.width / CGFloat(bars.count), width = max(1.5, step - (step > 8 ? 2 : 1.5))
+        for (index, bar) in bars.enumerated() where bar.seconds > 0 {
+            let x = plot.minX + CGFloat(index) * step + (step - width) / 2
+            let total = max(2, plot.height * CGFloat(bar.wattHours / top))
+            let battery = bar.wattHours > 0 ? total * CGFloat(bar.batteryWattHours / bar.wattHours) : 0
+            let dimmed = hovered?.chart == 0 && hovered?.bar != index
+            (dimmed ? chartViolet.withAlphaComponent(0.6) : chartViolet).setFill()
+            // A 2 pt gap between the two parts when both are visible.
+            let adapterPart = total - battery - (battery >= 3 && total - battery >= 3 ? 2 : 0)
+            if adapterPart >= 1 { drawBar(NSRect(x: x, y: plot.maxY - total, width: width, height: adapterPart)) }
+            if battery >= 1 {
+                (dimmed ? chartAmber.withAlphaComponent(0.6) : chartAmber).setFill()
+                drawBar(NSRect(x: x, y: plot.maxY - battery, width: width, height: battery))
+            }
+        }
+        let legendY = plot.maxY + 24
+        chartViolet.setFill(); NSBezierPath(roundedRect: NSRect(x: r.maxX - 150, y: legendY + 3, width: 9, height: 9), xRadius: 2, yRadius: 2).fill()
+        text("Adapter", NSRect(x: r.maxX - 137, y: legendY, width: 54, height: 14), size: 10, color: muted)
+        chartAmber.setFill(); NSBezierPath(roundedRect: NSRect(x: r.maxX - 78, y: legendY + 3, width: 9, height: 9), xRadius: 2, yRadius: 2).fill()
+        text("Battery", NSRect(x: r.maxX - 65, y: legendY, width: 54, height: 14), size: 10, color: muted)
+        if let first = (previewPower ?? power.powerHistory.slots).first?.start, first > (bars.first?.start ?? first) {
+            text("Recording since \(Self.dayFormat.string(from: first))", NSRect(x: 26, y: legendY, width: 220, height: 14), size: 10, color: muted)
+        }
+    }
+    private func hoverTarget(_ point: NSPoint) -> (chart: Int, bar: Int)? {
+        for (chart, plot, count) in [(0, powerPlot, powerSummary.bars.count), (1, batteryPlot, batterySummary.bars.count)] {
+            guard chartVisibility[chart], count > 0, plot.insetBy(dx: 0, dy: -4).contains(point) else { continue }
+            return (chart, min(count - 1, max(0, Int((point.x - plot.minX) / (plot.width / CGFloat(count))))))
+        }
+        return nil
+    }
+    func setHovered(_ target: (chart: Int, bar: Int)?) {
+        guard target?.chart != hovered?.chart || target?.bar != hovered?.bar else { return }
+        for chart in [hovered?.chart, target?.chart].compactMap({ $0 }) { setNeedsDisplay(chart == 0 ? powerRect : batteryRect) }
+        hovered = target
+    }
+    override func mouseMoved(with event: NSEvent) { setHovered(hoverTarget(convert(event.locationInWindow, from: nil))) }
+    override func mouseExited(with event: NSEvent) { setHovered(nil) }
+    func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String { adapterTip }
+    private var adapterTipTag: NSView.ToolTipTag?
+    private var adapterTipRect = NSRect.zero
+    private func updateAdapterTip() {
+        let rect = adapterRect
+        guard rect != adapterTipRect else { return }
+        if let adapterTipTag { removeToolTip(adapterTipTag) }
+        adapterTipRect = rect
+        adapterTipTag = addToolTip(rect, owner: self, userData: nil)
+    }
     private func drawCachedFlow(_ current: EnergyFlow) {
         let parts = breakdown
         let icons = Set(parts.entries.compactMap { entry -> String? in
-            if case .app(_, let path?, _, _) = entry.kind, processes.icons[path] != nil { return path }; return nil
+            if case .app(_, let path?, _) = entry.kind, processes.icons[path] != nil { return path }; return nil
         })
         if cachedFlow != current || cachedBreakdown != parts || cachedIcons != icons || cachedFlowSize != flowRect.size || cachedFlowDark != dark || cachedFlowImage == nil {
             let scale = window?.backingScaleFactor ?? 2
@@ -390,10 +631,10 @@ final class EnergyDocumentView: NSView {
     /// - Charging: adapter → battery (above the Mac) and → Mac.
     /// - Discharging on the cable: adapter and battery stacked on the left, both merging into the Mac.
     /// - One source only: that source → Mac; an idle battery is not drawn.
-    /// Out of the Mac: a pill per category of app (and one per app drawing 2 W or more), then
-    /// "Display & system" — system power (`sensor.PSTR`) that app CPU energy does not account
-    /// for — then Other, the measured residual (adapter − system − battery: accessories,
-    /// conversion losses). Before per-app readings arrive, System and Other as before.
+    /// Out of the Mac: the top foreground app, Other apps, Background, then "Display & system", which is
+    /// system power (`sensor.PSTR`) app CPU energy does not account for. Nodes and pills have fixed sizes
+    /// and places, so the diagram never resizes: the ribbons alone show the shares, scaled so the largest
+    /// flow fills its node. Before 1 Nov everything was sized in points per watt and the page jumped.
     private func flowLayout(_ f: EnergyFlow, top: CGFloat) -> FlowLayout {
         let minX: CGFloat = 14, width = bounds.width - 28, maxX = minX + width
         let outs = breakdown.entries
@@ -406,55 +647,42 @@ final class EnergyDocumentView: NSView {
         let toMac = hasAdapter ? max(0, adapter - (isCharging ? charging : 0)) : 0
         let macIn = toMac + (isDischarging ? discharging : 0)
         let outTotal = outs.reduce(0) { $0 + $1.watts }
-        // ~1.4 pt per watt like AlDente, raised so the Mac is never a sliver, never taller than 124 pt.
-        let largest = max(1, adapter, macIn, outTotal, isCharging ? charging : 0)
-        let k = CGFloat(min(124 / largest, max(1.4, 44 / max(1, macIn))))
+        let nodeHeight: CGFloat = 76, smallNode: CGFloat = 40, stack: CGFloat = 14
+        let k = nodeHeight / CGFloat(max(1, adapter, macIn, outTotal))
         func thick(_ v: Double) -> CGFloat { v > 0.05 ? max(1.5, CGFloat(v) * k) : 0 }
-        let nodeWidth: CGFloat = 44, gap: CGFloat = 6, stack: CGFloat = 18, pad: CGFloat = 10
-        let pillWidth = min(180, max(140, (width * 0.3).rounded())), pillGap: CGFloat = 5
+        let nodeWidth: CGFloat = 44, gap: CGFloat = 6
+        let pillWidth = min(180, max(140, (width * 0.3).rounded())), pillHeight: CGFloat = 44, pillGap: CGFloat = 5
         let hubX = (minX + width * 0.36).rounded(), outX = maxX - pillWidth
         let showAdapter = hasAdapter || (!isDischarging && f.adapter != nil && power.snapshot.pluggedIn != false)
         let showSourceBattery = isDischarging || !showAdapter
-        let adapterHeight = max(30, thick(adapter))
-        let sourceBatteryHeight = max(30, thick(discharging))
-        let sinkBatteryHeight = max(30, thick(charging))
-        let outThick = outs.map { thick($0.watts) }
-        let macHeight = max(30, thick(macIn), outThick.reduce(0, +))
-        let pillHeights = outThick.map { max(30, $0) }
-        let left = (showAdapter ? adapterHeight : 0) + (showSourceBattery ? sourceBatteryHeight : 0) + (showAdapter && showSourceBattery ? stack : 0)
-        let middle = macHeight + (isCharging ? sinkBatteryHeight + stack : 0)
-        let right = pillHeights.reduce(0, +) + pillGap * CGFloat(max(0, outs.count - 1))
-        let content = max(left, middle, right, 56)
-        let height = ((content + pad * 2) / 10).rounded(.up) * 10
-        let cy = top + height / 2
+        let height = Self.flowHeight, cy = top + height / 2
         var nodes: [FlowNode] = [], ribbons: [FlowRibbon] = []
-        // Left column.
-        var y = cy - left / 2
+        let centre = NSRect(x: minX, y: cy - nodeHeight / 2, width: nodeWidth, height: nodeHeight)
         var adapterRect: NSRect?, batterySource: NSRect?
         if showAdapter {
-            let r = NSRect(x: minX, y: y, width: nodeWidth, height: adapterHeight); adapterRect = r; y += adapterHeight + stack
-            nodes.append(FlowNode(rect: r, symbol: "powerplug.fill", tint: foreground,
-                                  caption: adapterHeight >= 44 ? (f.adapter.map { $0 >= 10 ? String(format: "%.0f W", $0) : String(format: "%.1f W", $0) } ?? "—") : nil))
+            adapterRect = centre
+            nodes.append(FlowNode(rect: centre, symbol: "powerplug.fill", tint: foreground,
+                                  caption: f.adapter.map { $0 >= 10 ? String(format: "%.0f W", $0) : String(format: "%.1f W", $0) } ?? "—"))
         }
         if showSourceBattery {
-            let r = NSRect(x: minX, y: y, width: nodeWidth, height: sourceBatteryHeight); batterySource = r
+            let r = showAdapter ? NSRect(x: minX, y: centre.maxY + stack, width: nodeWidth, height: smallNode) : centre
+            batterySource = r
             nodes.append(FlowNode(rect: r, symbol: batterySymbol(f.charge), tint: amber, caption: nil))
         }
         // Middle column: the battery above the Mac while it charges.
-        y = cy - middle / 2
+        let mac = NSRect(x: hubX, y: cy - nodeHeight / 2, width: nodeWidth, height: nodeHeight)
         var batterySink: NSRect?
         if isCharging {
-            let r = NSRect(x: hubX, y: y, width: nodeWidth, height: sinkBatteryHeight); batterySink = r; y += sinkBatteryHeight + stack
+            let r = NSRect(x: hubX, y: mac.minY - stack - smallNode, width: nodeWidth, height: smallNode); batterySink = r
             nodes.append(FlowNode(rect: r, symbol: batterySymbol(f.charge), tint: green, caption: nil))
         }
-        let mac = NSRect(x: hubX, y: y, width: nodeWidth, height: macHeight)
         nodes.append(FlowNode(rect: mac, symbol: "laptopcomputer", tint: blue,
-                              caption: macHeight >= 44 ? f.system.map { $0 >= 10 ? String(format: "%.1f W", $0) : String(format: "%.2f W", $0) } : nil))
-        // Right column, centred on the Mac and kept inside the diagram.
-        let outTop = max(top + pad, min(mac.midY - right / 2, top + height - pad - right))
-        var pills: [NSRect] = [], py = outTop
-        for (entry, h) in zip(outs, pillHeights) {
-            let r = NSRect(x: outX, y: py, width: pillWidth, height: h); pills.append(r); py += h + pillGap
+                              caption: f.system.map { $0 >= 10 ? String(format: "%.1f W", $0) : String(format: "%.2f W", $0) }))
+        // Right column: fixed pills, centred.
+        let right = CGFloat(outs.count) * pillHeight + pillGap * CGFloat(max(0, outs.count - 1))
+        var pills: [NSRect] = [], py = cy - right / 2
+        for entry in outs {
+            let r = NSRect(x: outX, y: py, width: pillWidth, height: pillHeight); pills.append(r); py += pillHeight + pillGap
             let look = style(entry)
             nodes.append(FlowNode(rect: r, symbol: look.symbol, tint: look.tint, caption: nil,
                                   title: entry.title, detail: Self.flowWatts(entry.watts), iconPath: look.iconPath))
@@ -479,6 +707,7 @@ final class EnergyDocumentView: NSView {
             ribbons.append(FlowRibbon(start: NSPoint(x: b.maxX + gap, y: b.midY), end: NSPoint(x: mac.minX - gap, y: macInY + t / 2),
                                       width: max(t, 1), from: amber, to: blue, value: f.batteryOut))
         }
+        let outThick = outs.map { thick($0.watts) }
         var outY = mac.midY - outThick.reduce(0, +) / 2
         for ((entry, t), pill) in zip(zip(outs, outThick), pills) {
             ribbons.append(FlowRibbon(start: NSPoint(x: mac.maxX + gap, y: outY + t / 2), end: NSPoint(x: pill.minX - gap, y: pill.midY),
@@ -487,22 +716,12 @@ final class EnergyDocumentView: NSView {
         }
         return FlowLayout(nodes: nodes, ribbons: ribbons, height: height)
     }
-    func tint(_ category: PowerCategory) -> NSColor {
-        switch category {
-        case .development: violet
-        case .browsing: NSColor(red: 0.33, green: 0.68, blue: 0.98, alpha: 1)
-        case .work: amber
-        case .media: NSColor(red: 0.93, green: 0.45, blue: 0.62, alpha: 1)
-        case .background: NSColor(red: 0.58, green: 0.61, blue: 0.68, alpha: 1)
-        case .apps: NSColor(red: 0.36, green: 0.80, blue: 0.86, alpha: 1)
-        }
-    }
     private func style(_ entry: PowerBreakdown.Entry) -> (symbol: String, tint: NSColor, iconPath: String?) {
         switch entry.kind {
-        case .app(_, let path, let symbol, let category): (symbol, tint(category), path)
-        case .category(let category): (category.symbol, tint(category), nil)
+        case .app(_, let path, let symbol): (symbol, cyan, path)
+        case .otherApps: ("square.grid.2x2.fill", cyan, nil)
+        case .background: ("gearshape.2.fill", slate, nil)
         case .restOfMac: ("display", NSColor(red: 0.52, green: 0.58, blue: 0.78, alpha: 1), nil)
-        case .outside: ("ellipsis", teal, nil)
         case .system: ("cpu", violet, nil)
         }
     }
@@ -593,81 +812,38 @@ final class EnergyDocumentView: NSView {
     }
     private func drawApps(_ dirtyRect: NSRect) {
         let r = appsRect; guard r.intersects(dirtyRect) else { return }
-        let rows = processRows
-        guard !rows.isEmpty else {
-            card(r, radius: r.height / 2)
-            text(appsEmptyText, NSRect(x: r.minX + 18, y: r.midY - 10, width: r.width - 36, height: 20), size: 13, weight: .semibold, alignment: .center)
-            return
-        }
         card(r, radius: 20)
         text("Apps Using Significant Energy", NSRect(x: r.minX + 16, y: r.minY + 13, width: r.width - 120, height: 19), size: 13, weight: .semibold)
         text("CPU energy", NSRect(x: r.maxX - 110, y: r.minY + 15, width: 94, height: 15), size: 10, color: muted, alignment: .right)
-        for header in appsLayout.headers where NSRect(x: 12, y: header.y, width: r.width, height: 24).intersects(dirtyRect) {
-            let category = header.section.category
-            symbol(category.symbol, in: NSRect(x: 29, y: header.y + 4, width: 14, height: 13), color: tint(category))
-            text(category.title, NSRect(x: 54, y: header.y + 2, width: bounds.width - 196, height: 17), size: 11, weight: .semibold, color: tint(category))
-            text(ProcessPanelKind.power.formatted(header.section.total), NSRect(x: bounds.width - 143, y: header.y + 2, width: 93, height: 17),
-                 size: 11, weight: .semibold, color: tint(category), alignment: .right, digits: true)
+        let layout = appsLayout
+        if layout.rows.isEmpty {
+            text(appsEmptyText, NSRect(x: r.minX + 18, y: r.minY + 90, width: r.width - 36, height: 20), size: 12, color: muted, alignment: .center)
         }
-        for item in rows {
+        for item in layout.rows {
             let row = item.row, y = item.y, presentation = item.row.consumer.presentation, indent = item.indent
             guard NSRect(x: 12, y: y, width: r.width, height: item.height).intersects(dirtyRect) else { continue }
-            if indent > 0 { NSColor.separatorColor.setFill(); NSRect(x: 35, y: y, width: 1, height: item.height).fill() }
-            if let path = presentation.iconBundlePath, let icon = processes.icons[path] { icon.draw(in: NSRect(x: 28 + indent, y: y, width: 18, height: 18), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil) }
-            text(presentation.title, NSRect(x: 54 + indent, y: y, width: bounds.width - 196 - indent, height: 19), size: 12, weight: .medium)
-            if let subtitle = presentation.subtitle { text(subtitle, NSRect(x: 54 + indent, y: y + 18, width: bounds.width - 102 - indent, height: 16), size: 9, color: muted) }
+            let hasSubtitle = presentation.subtitle != nil, titleY = y + (hasSubtitle ? 1 : 8)
+            if let path = presentation.iconBundlePath, let icon = processes.icons[path] {
+                icon.draw(in: NSRect(x: 26 + indent, y: y + 8, width: 20, height: 20), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            } else { symbol(presentation.symbol, in: NSRect(x: 28 + indent, y: y + 10, width: 16, height: 16), color: muted) }
+            text(presentation.title, NSRect(x: 54 + indent, y: titleY, width: bounds.width - 196 - indent, height: 19), size: 12, weight: .medium)
+            if let subtitle = presentation.subtitle { text(subtitle, NSRect(x: 54 + indent, y: y + 19, width: bounds.width - 196 - indent, height: 14), size: 9.5, color: muted) }
             if ProcessQuitArming.shared.isArmed(row.id) {
-                text("quitting…", NSRect(x: bounds.width - 143, y: y + 1, width: 93, height: 17), size: 10, weight: .medium, color: .systemOrange, alignment: .right)
+                text("quitting…", NSRect(x: bounds.width - 143, y: y + 9, width: 93, height: 17), size: 10, weight: .medium, color: .systemOrange, alignment: .right)
             } else {
-                // An app at the heavy threshold has its own pill in the flow; its figure stands out here too.
+                // An app at the heavy threshold stands out.
                 let heavy = item.indent == 0 && row.value >= PowerBreakdown.heavyWatts
-                text((row.missingCount > 0 ? "≥ " : "") + ProcessPanelKind.power.formatted(row.value), NSRect(x: bounds.width - 143, y: y, width: 93, height: 19),
+                text((row.missingCount > 0 ? "≥ " : "") + ProcessPanelKind.power.formatted(row.value), NSRect(x: bounds.width - 143, y: y + 8, width: 93, height: 19),
                      size: 11, weight: heavy ? .bold : .regular, color: heavy ? foreground : muted, alignment: .right, digits: true)
             }
         }
-        if let notice = processes.notice {
-            text(notice, NSRect(x: 28, y: r.maxY - 39, width: r.width - 32, height: 16), size: 10, weight: .semibold, color: blue)
-        }
-        text("CPU energy estimate; excludes GPU and display · updates every 5 s", NSRect(x: 28, y: r.maxY - 21, width: r.width - 32, height: 15), size: 9, color: muted)
+        let y = layout.backgroundY
+        symbol("gearshape.2.fill", in: NSRect(x: 28, y: y + 10, width: 16, height: 15), color: slate)
+        text(PowerBreakdown.backgroundTitle, NSRect(x: 54, y: y + 8, width: bounds.width - 196, height: 19), size: 12, weight: .medium)
+        text(ProcessPanelKind.power.formatted(insight.backgroundWatts), NSRect(x: bounds.width - 143, y: y + 8, width: 93, height: 19), size: 11, color: muted, alignment: .right, digits: true)
+        text(processes.notice ?? "CPU energy estimate; excludes GPU and display · updates every 5 s", NSRect(x: 28, y: r.maxY - 23, width: r.width - 190, height: 15), size: 9.5, color: processes.notice == nil ? muted : blue)
     }
-    private func graphRect(_ index: Int) -> NSRect { let r = chartRects[index]; return NSRect(x: 24, y: r.minY + 46, width: bounds.width - 48, height: 78) }
-    private func reference(_ index: Int) -> Double? {
-        if index == 2 { return Double(power.activeCeiling ?? power.band.upper) }
-        if index == 0 { let values = (monitoring.history[chartIDs[index]] ?? []).map(\.value); return values.isEmpty ? nil : values.reduce(0, +) / Double(values.count) }
-        return nil
-    }
-    private func drawChartReference(_ index: Int, rect: NSRect, showLabel: Bool) {
-        guard let value = reference(index) else { return }
-        let graph = graphRect(index), points = monitoring.history[chartIDs[index]] ?? []
-        let scale = EnergyChart.scale(points.map(\.value), percent: index == 2, reference: value)
-        let y = graph.maxY - graph.height * (value - scale.lowerBound) / (scale.upperBound - scale.lowerBound)
-        let line = NSBezierPath(); line.move(to: NSPoint(x: graph.minX, y: y)); line.line(to: NSPoint(x: graph.maxX, y: y))
-        line.setLineDash([4, 4], count: 2, phase: 0); line.lineWidth = 1
-        NSColor.systemOrange.withAlphaComponent(0.75).setStroke(); line.stroke()
-        let label = index == 0 ? String(format: "Avg %.1f W", value) : "\(power.snapshot.mode == .off ? "Target (off)" : power.snapshot.mode == .topUp ? "Top up" : "Limit") \(Int(value))%"
-        if showLabel { text(label, NSRect(x: bounds.width - 160, y: rect.maxY - 20, width: 134, height: 14), size: 9, color: .systemOrange, alignment: .right) }
-    }
-    private func drawChartPlot(_ index: Int) {
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
-        let rect = graphRect(index), points = monitoring.history[chartIDs[index]] ?? []
-        let scale = EnergyChart.scale(points.map(\.value), percent: index == 2, reference: reference(index))
-        let line = CGMutablePath(), fill = CGMutablePath()
-        let range = max(1, points.last?.time.timeIntervalSince(points.first?.time ?? Date()) ?? 0)
-        for segment in EnergyChart.segments(points, maximumGap: maximumAge, breaks: monitoring.energyHistoryBreaks[chartIDs[index]] ?? []) {
-            let positions = segment.map { p in NSPoint(x: rect.width * p.time.timeIntervalSince(points.first!.time) / range, y: rect.height * (1 - (p.value - scale.lowerBound) / (scale.upperBound - scale.lowerBound))) }
-            guard let first = positions.first, let last = positions.last else { continue }
-            line.move(to: first); fill.move(to: NSPoint(x: first.x, y: rect.height)); fill.addLine(to: first)
-            if positions.count == 1 { line.addLine(to: NSPoint(x: first.x + 1, y: first.y)) }
-            for p in positions.dropFirst() { line.addLine(to: p); fill.addLine(to: p) }
-            fill.addLine(to: NSPoint(x: last.x, y: rect.height)); fill.closeSubpath()
-        }
-        let color = [violet, blue, green][index]
-        context.saveGState(); context.translateBy(x: rect.minX, y: rect.minY)
-        context.addPath(fill); context.setFillColor(color.withAlphaComponent(0.13).cgColor); context.fillPath()
-        context.addPath(line); context.setStrokeColor(color.cgColor); context.setLineWidth(1.8); context.setLineJoin(.round); context.strokePath()
-        context.restoreGState()
-    }
-    func updateLayers() { setMotionActive(motionActive); updateAccessibility(); needsDisplay = true }
+    func updateLayers() { setMotionActive(motionActive); updateAccessibility(); updateAdapterTip(); needsDisplay = true }
     func setMotionActive(_ active: Bool) {
         motionActive = active
         let running = active && enabled && showFlow && !reducedMotion && flow.hasLiveFlow
@@ -682,7 +858,7 @@ final class EnergyDocumentView: NSView {
     private lazy var quitButtons = ProcessQuitButtons(processes: processes, tint: muted)
     private func layoutQuitButtons() {
         quitButtons.layout(in: self, rows: (enabled ? processRows : []).map { item in
-            (item.row, NSRect(x: bounds.width - 44, y: item.y - 1, width: 18, height: 18))
+            (item.row, NSRect(x: bounds.width - 44, y: item.y + 9, width: 18, height: 18))
         })
     }
     private func updateAccessibility() {
@@ -693,9 +869,14 @@ final class EnergyDocumentView: NSView {
             let parts = breakdown.entries.map { "\($0.title) \(EnergyFlow.watts($0.watts))" }.joined(separator: ", ")
             rows.append(("Power flow. Adapter \(EnergyFlow.watts(f.adapter)): \(EnergyFlow.watts(f.batteryIn)) into the battery. Battery out \(EnergyFlow.watts(f.batteryOut)). Mac system \(EnergyFlow.watts(f.system)). Where it goes: \(parts).", flowRect))
         }
-        for index in 0..<3 where chartVisibility[index] {
-            let id = chartIDs[index], value = monitoring.display(id)
-            rows.append(("\(monitoring.metric(id).name): \(value). \((monitoring.history[id] ?? []).count) real samples. Missing periods are gaps.", chartRects[index]))
+        rows.append((adapter == nil ? "On battery, no adapter connected." : adapterTip, adapterRect))
+        if chartVisibility[1] {
+            let summary = batterySummary
+            rows.append(("Battery level, \(historyRange.title): charged \(summary.charged) percent, drained \(summary.drained) percent, on power \(durationText(summary.onPowerSeconds)). Hover a bar for its time and level.", batteryRect))
+        }
+        if chartVisibility[0] {
+            let summary = powerSummary
+            rows.append(("Power used, \(historyRange.title): \(energyText(summary.wattHours)), \(energyText(summary.batteryWattHours)) from the battery, average \(wattsText(summary.average)), peak \(wattsText(summary.peak)). Hover a bar for its average, minimum and maximum.", powerRect))
         }
         for item in processRows {
             let row = item.row, presentation = item.row.consumer.presentation
@@ -708,7 +889,7 @@ final class EnergyDocumentView: NSView {
             return element
         }
         setAccessibilityChildren((accessibilityRows as [Any]) + NSAccessibility.unignoredChildren(from: subviews.filter { !$0.isHidden }))
-        toolTip = controlStatus + "\n\nPower values are separate sensor observations, not wall-meter or per-component totals. Difference = adapter − system − signed battery flow. Process power includes CPU energy only, so the categories and apps are app CPU energy; “Display & system” is the rest of the system figure (display, GPU, memory, and macOS processes MenuSprite cannot read). The saved MenuSprite charge target is not an active system limit while control is off."
+        setAccessibilityHelp("Power values are separate sensor observations, not wall-meter or per-component totals. Difference = adapter − system − signed battery flow. Process power includes CPU energy only, so the app figures are app CPU energy; “Display & system” is the rest of the system figure (display, GPU, memory, and macOS processes MenuSprite cannot read). The saved MenuSprite charge target is not an active system limit while control is off.")
     }
 }
 

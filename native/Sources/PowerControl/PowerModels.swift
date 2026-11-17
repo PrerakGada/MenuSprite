@@ -51,14 +51,17 @@ public struct PowerRequest: Codable, Sendable {
     /// Carried on every request, so the helper follows the app's MagSafe LED setting after a
     /// sleep, a reconnect or a helper restart without a separate command. Nil leaves it alone.
     public var led: Bool?
+    /// Carried with `led`: the pack giving power is a real discharge, so the light may blink. Only the
+    /// app knows the limit, the sailing range and Discharge. Nil leaves the last answer in place.
+    public var ledDraining: Bool?
     /// `lowPower` only: turn macOS's Low Power Mode on or back to the normal (automatic) mode.
     public var lowPower: Bool?
     /// Carried on every request like `led`: the fan speed the app wants held. Nil leaves the fans alone.
     public var fans: FanTarget?
     public init(_ action: Action, mode: BatteryMode = .off, band: ChargeBand = .init(), duration: TimeInterval = 3600,
-                limit: Int? = nil, led: Bool? = nil, lowPower: Bool? = nil, fans: FanTarget? = nil) {
+                limit: Int? = nil, led: Bool? = nil, ledDraining: Bool? = nil, lowPower: Bool? = nil, fans: FanTarget? = nil) {
         self.action = action; self.mode = mode; self.band = band; self.duration = duration
-        self.limit = limit; self.led = led; self.lowPower = lowPower; self.fans = fans
+        self.limit = limit; self.led = led; self.ledDraining = ledDraining; self.lowPower = lowPower; self.fans = fans
     }
 }
 public struct PowerSnapshot: Codable, Sendable {

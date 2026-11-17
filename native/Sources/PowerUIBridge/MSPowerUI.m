@@ -52,6 +52,20 @@ static NSInteger MSCall(NSString *name, BOOL takesError, NSInteger fallback) {
     return value < 0 ? -1 : (value ? 1 : 0);
 }
 + (BOOL)enable { return MSCall(@"enableMCL:", YES, 0) == 1; }
++ (nullable NSString *)chargingStateName {
+    id client = MSClient();
+    SEL read = NSSelectorFromString(@"smartChargingUIState:chargeLimit:chargingOverrideAllowed:withError:");
+    SEL name = NSSelectorFromString(@"stringForSmartChargingUIState:");
+    Class utilities = NSClassFromString(@"PowerUISmartChargeUtilities");
+    if (!client || !utilities || ![client respondsToSelector:read] || ![utilities respondsToSelector:name]) { return nil; }
+    unsigned long long state = 0, limit = 0; BOOL allowed = NO; NSError *error = nil;
+    BOOL (*call)(id, SEL, unsigned long long *, unsigned long long *, BOOL *, NSError **) =
+        (BOOL (*)(id, SEL, unsigned long long *, unsigned long long *, BOOL *, NSError **))[client methodForSelector:read];
+    if (!call(client, read, &state, &limit, &allowed, &error) || error) { return nil; }
+    NSString *(*text)(id, SEL, unsigned long long) = (NSString *(*)(id, SEL, unsigned long long))[utilities methodForSelector:name];
+    id result = text(utilities, name, state);
+    return [result isKindOfClass:[NSString class]] ? result : nil;
+}
 + (NSArray<NSNumber *> *)availableLimits {
     id client = MSClient();
     SEL sel = NSSelectorFromString(@"availableChargeLimitsWithError:");

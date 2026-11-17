@@ -376,7 +376,7 @@ private final class SpriteMenuItem: NSObject, NSPopoverDelegate, NSWindowDelegat
         panel.reload = { [weak self, weak memory] in guard let self else { return }; self.store.refresh(); if self.config.enabled { memory?.refresh() } }
         if isEnergy {
             let energy = EnergyBoardController(monitoring: store, processes: memory, power: power, id: config.id,
-                configure: configure, showPower: showPower, close: { [weak self] in self?.closeBoard() })
+                configure: configure, close: { [weak self] in self?.closeBoard() })
             energyController = energy; panel.contentViewController = energy
         } else {
             panel.contentViewController = MemoryBoardController(monitoring: store, processes: memory, id: config.id,

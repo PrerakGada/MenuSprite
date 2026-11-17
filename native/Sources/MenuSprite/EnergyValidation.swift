@@ -68,7 +68,7 @@ final class EnergyValidation {
             board.document.updateLayers(); board.document.needsDisplay = true
             try await pause(0.3); try render(board.view, name: "energy-light")
             board.view.window?.appearance = nil
-            board.expandLimitForValidation(); try await pause(0.2); try render(board.view, name: "energy-limit")
+            board.showControlsForValidation(); try await pause(0.2); try render(board.view, name: "energy-controls")
         }
         let count = process?.sampleCount ?? 0
         board?.refreshForValidation()

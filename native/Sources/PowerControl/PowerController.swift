@@ -39,6 +39,8 @@ public final class PowerController {
     /// every stop simply hands the LED back to macOS.
     public private(set) var ledControl = false
     var ledWritten: MagSafeLED?
+    /// The app's word on whether the pack giving power is a real discharge. See `Sailing.isRealDrain`.
+    var ledDraining = false
     /// The speed the fans are being held at. Never journaled as intent: the app re-sends it on every
     /// request, so after a sleep or restart the fans stay with macOS until the app asks again.
     public private(set) var fanTarget = FanTarget.automatic
@@ -100,12 +102,13 @@ public final class PowerController {
         recovery.lidOwned = false; deadline = nil; try save()
     }
     func setLED(_ on: Bool) { ledControl = on; updateLED() }
-    /// Green while the cable holds the level, amber while charging, blinking while running from
-    /// the battery with the cable in. Re-applied on every tick because macOS writes the key too.
+    /// Green while the cable carries the Mac, amber while charging, blinking only for a real discharge.
+    /// Re-applied on every tick because macOS writes the key too.
     public func updateLED() {
         guard ledControl else { restoreLED(); return }
         let state = hardware.snapshot(), flow = hardware.batteryFlow()
-        let desired = MagSafeLED.desired(pluggedIn: state.pluggedIn, charging: flow?.charging ?? false, amperage: flow?.amperage)
+        let desired = MagSafeLED.desired(pluggedIn: state.pluggedIn, charging: flow?.charging ?? false, amperage: flow?.amperage,
+                                         draining: ledDraining || mode == .discharge)
         if desired == .system {
             restoreLED(keepControl: true); return
         }
@@ -261,6 +264,7 @@ private func sleepDisabled() -> Bool? {
             // It also re-sends the LED and fans, so a disconnect notice no longer describes the state.
             lastHeartbeat = ProcessInfo.processInfo.systemUptime
             if lastError == Self.disconnected { lastError = nil }
+            if let draining = request.ledDraining { ledDraining = draining }
             if let led = request.led, led != ledControl || led { setLED(led) }
             // A fan failure must not cancel the command it rode in on; it hands the fans back instead.
             if let fans = request.fans, fans != fanTarget || request.action == .fans {

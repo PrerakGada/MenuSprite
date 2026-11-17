@@ -739,7 +739,7 @@ private struct BoardEnergyHost: NSViewControllerRepresentable {
         let processes = MemoryBoardStore(kind: .power)
         processes.start()
         return EnergyBoardController(monitoring: monitoring, processes: processes, power: power, id: nil, embedded: true,
-                                     configure: {}, showPower: {}, close: {})
+                                     configure: {}, close: {})
     }
     func updateNSViewController(_ controller: EnergyBoardController, context: Context) {}
     static func dismantleNSViewController(_ controller: EnergyBoardController, coordinator: ()) { controller.stop() }

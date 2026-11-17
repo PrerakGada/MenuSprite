@@ -373,7 +373,7 @@ final class MonitoringStore: ObservableObject {
     private func demand() -> [String: Double] {
         var result: [String: Double] = [:]
         for config in sprites where config.enabled {
-            var ids = config.processPanelKind == .power ? config.metricIDs + ["battery.charge", "battery.temperature"] : config.metricIDs
+            var ids = config.processPanelKind == .power ? config.metricIDs + ["battery.charge"] : config.metricIDs
             if config.colorRule == .memoryPressure { ids.append("memory.pressure") }
             if let design = config.design { ids += design.ruleOnlyReadingIDs }
             for id in ids { result[id] = min(result[id] ?? 60, config.interval) }
@@ -472,10 +472,10 @@ final class MonitoringStore: ObservableObject {
                         if let reading = result.readings[id], let value = reading.number {
                             var points = history[id] ?? []
                             points.append(.init(time: reading.measuredAt, value: value))
-                            let capacity = ["sensor.PSTR", "battery.temperature", "battery.charge"].contains(id) ? 900 : 60
+                            let capacity = ["sensor.PSTR", "battery.charge"].contains(id) ? 900 : 60
                             if points.count > capacity { points.removeFirst(points.count - capacity) }
                             history[id] = points
-                        } else if ["sensor.PSTR", "battery.temperature", "battery.charge"].contains(id) {
+                        } else if ["sensor.PSTR", "battery.charge"].contains(id) {
                             var breaks = energyHistoryBreaks[id] ?? []
                             breaks.append(result.readings[id]?.measuredAt ?? Date())
                             if breaks.count > 900 { breaks.removeFirst(breaks.count - 900) }

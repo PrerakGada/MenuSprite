@@ -5,35 +5,68 @@ import PowerControl
 /// its one control on the right. Explanations sit behind ⓘ; only state and warnings are spelled out.
 struct PowerView: View {
     @ObservedObject var store: PowerStore
+    /// Set when this page sits inside the Battery & Power board, whose own options then join it.
+    var board: EnergyBoardOptions?
     /// The limit while its slider is being dragged; applied on release.
     @State private var limitDraft: Double?
 
     var body: some View {
-        VStack(spacing:0) {
-            HStack {
-                Text(BuildFeatures.powerPageTitle).font(.system(size:25,weight:.semibold,design:.rounded))
-                Spacer()
-                Button("Refresh") { store.refresh() }.keyboardShortcut("r",modifiers:.command)
-            }.padding(.horizontal,24).padding(.vertical,16)
-            Divider()
-            Form {
-                if store.helperState != .on { Section { turnOn } }
-                if let notice = store.notice {
-                    Section { Label(notice,systemImage:"exclamationmark.circle").foregroundStyle(.orange).textSelection(.enabled) }
-                }
-                status
-                if store.usesSystemLimit { systemLimit } else if store.snapshot.chargeSupported { bandLimit } else {
-                    Section("Charge limit") { Label(store.chargeUnsupportedReason,systemImage:"info.circle").foregroundStyle(.secondary) }
-                }
-                chargeNow
-                awake
-                rules
-                lid
-                if store.helperInstalled || store.helperState == .needsApproval { helper }
+        if let board {
+            form(board).scrollContentBackground(.hidden)
+        } else {
+            VStack(spacing:0) {
+                HStack {
+                    Text(BuildFeatures.powerPageTitle).font(.system(size:25,weight:.semibold,design:.rounded))
+                    Spacer()
+                    Button("Refresh") { store.refresh() }.keyboardShortcut("r",modifiers:.command)
+                }.padding(.horizontal,24).padding(.vertical,16)
+                Divider()
+                form(nil)
+            }.frame(minWidth:800,minHeight:650)
+            .background(Color(nsColor:.windowBackgroundColor))
+        }
+    }
+    private func form(_ board: EnergyBoardOptions?) -> some View {
+        Form {
+            if store.helperState != .on { Section { turnOn } }
+            if let notice = store.notice {
+                Section { Label(notice,systemImage:"exclamationmark.circle").foregroundStyle(.orange).textSelection(.enabled) }
             }
-            .formStyle(.grouped)
-        }.frame(minWidth:800,minHeight:650)
-        .background(Color(nsColor:.windowBackgroundColor))
+            status
+            if store.usesSystemLimit { systemLimit } else if store.snapshot.chargeSupported { bandLimit } else {
+                Section("Charge limit") { Label(store.chargeUnsupportedReason,systemImage:"info.circle").foregroundStyle(.secondary) }
+            }
+            chargeNow
+            performance
+            awake
+            rules
+            lid
+            if store.helperInstalled || store.helperState == .needsApproval { helper }
+            if let board { boardSection(board) }
+        }
+        .formStyle(.grouped)
+    }
+    private var performance: some View {
+        Section {
+            Toggle("Low Power Mode",isOn:Binding(get: { store.lowPowerEnabled }, set: { _ in store.toggleLowPower() })).disabled(!store.helperInstalled)
+            LabeledContent {
+                Picker("Fans",selection:Binding(get: { store.fanTarget.percent ?? 0 }, set: { store.setFans($0 == 0 ? .automatic : .percent($0)) })) {
+                    Text("Automatic").tag(0)
+                    Text("80%").tag(80)
+                    Text("90%").tag(90)
+                    Text("Full blast").tag(100)
+                    if let held = store.fanTarget.percent, ![80,90,100].contains(held) { Text("\(held)%").tag(held) }
+                }.labelsHidden().fixedSize().disabled(store.fanControlReason != nil)
+            } label: {
+                VStack(alignment:.leading,spacing:2) {
+                    Text("Fans")
+                    Text(store.fanStatus).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        } header: { Text("Performance") }
+    }
+    private func boardSection(_ board: EnergyBoardOptions) -> some View {
+        BoardOptionsSection(options: board) { store.refreshBatteryStatus() }
     }
 
     // MARK: Battery
@@ -86,7 +119,7 @@ struct PowerView: View {
             } label: {
                 named("Sailing","Once the battery reaches the limit, it drifts down this far before charging starts again, instead of topping up every few minutes.")
             }
-            switchRow("MagSafe light","Green while holding the limit, amber while charging, blinking while discharging. Needs power controls on.",
+            switchRow("MagSafe light","Green with the cable in, even when heavy work borrows from the battery. Amber while charging. Blinks only for Discharge or below your sailing range. Needs power controls on.",
                       isOn: Binding(get: { store.ledControl }, set: { store.setLEDControl($0) }), disabled: !store.helperInstalled)
         } header: { Text("Charge limit") } footer: { conflict }
     }
@@ -293,4 +326,35 @@ struct PowerView: View {
             if !tip.isEmpty { InfoTip(tip) }
         }
     }
+}
+
+/// What the Battery & Power board shows. Saved; a hidden section takes its space with it.
+private struct BoardOptionsSection: View {
+    @ObservedObject var options: EnergyBoardOptions
+    let refresh: () -> Void
+    var body: some View {
+        Section("This board") {
+            Toggle("Power flow",isOn:$options.showFlow)
+            Toggle("Animate flow",isOn:$options.animate)
+            Toggle("Battery level",isOn:$options.showBattery)
+            Toggle("Power used",isOn:$options.showPower)
+            LabeledContent("Readings") { Button("Refresh",action:refresh) }
+        }
+    }
+}
+
+/// The Battery & Power board's own options, saved as they change.
+@MainActor
+final class EnergyBoardOptions: ObservableObject {
+    @Published var showFlow: Bool { didSet { save(showFlow,"energy.flow") } }
+    @Published var animate: Bool { didSet { save(animate,"energy.animate") } }
+    @Published var showBattery: Bool { didSet { save(showBattery,"energy.chart.charge") } }
+    @Published var showPower: Bool { didSet { save(showPower,"energy.chart.watts") } }
+    var changed: () -> Void = {}
+    init(_ defaults: UserDefaults = .standard) {
+        func value(_ key: String) -> Bool { defaults.object(forKey:key) as? Bool ?? true }
+        showFlow = value("energy.flow"); animate = value("energy.animate")
+        showBattery = value("energy.chart.charge"); showPower = value("energy.chart.watts")
+    }
+    private func save(_ value: Bool, _ key: String) { UserDefaults.standard.set(value,forKey:key); changed() }
 }

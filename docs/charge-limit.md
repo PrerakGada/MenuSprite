@@ -74,8 +74,58 @@ binary logs "writing defaults charge limit" and "writing MCL limit", and its roo
   plugged in. It only moves down (after unplugged use), never up. With the hold at the real level
   the pack read **0 mA at 91%** for two minutes, cable powering the Mac. Sailing's in-band hold uses
   the same level.
+- **Correction, 28 Oct 2026: the hold has never used the pack's level, and must not.**
+  `BatteryHardware.stateOfCharge()` reads `AppleSmartBattery`'s `BatteryData`, which on Nebula
+  (macOS 27.0.1) has no `StateOfCharge`; the key is on the `AppleSmartBatteryPack` child. So it
+  returns nil and the hold falls back to the shown level (`BUIC`). Reading the child was tried
+  and reverted the same night, because powerd uses two different levels:
+  - **Drain: the shown level.** Limit 66, shown 67, pack (`BRSC`) 66: powerd drained at 2–4.5 A
+    with the cable in, and kept draining as the pack fell to 64. The shown level had not moved.
+  - **Charge stop: the pack's level.** A new limit of 66 with shown 66 and pack 64 charged at
+    ~4 A until the pack read 66, then 0 mA.
+  - **Stable:** limit = shown level, pack at or a little below it (67/67/66 held at 0 mA for 13 min).
+  So a hold below the shown level runs the Mac off the battery, and every new limit written
+  starts a charge up to it, which can push the shown level past the limit and trigger a drain.
+  Prerak's screenshot that night (limit 55, shown 67, macOS limit 66) showed 44.5 W from the
+  battery and 0.3 W from a 100 W adapter. A minute later macOS's limit was 67 and it recharged
+  at 4.8 A. Both open points are answered in *What really happened, 28 Oct to 1 Nov* below.
 - **Run on battery** (Power window, "While the cable is connected") is still the adapter-switch
   one-shot from 15 September, independent of the limit.
+
+## What really happened, 28 Oct to 1 Nov
+
+Prerak: "always charging… draining… I quit and restarted and everything was fixed." Read from
+PowerUIAgent's own log (`log show --predicate 'process == "PowerUIAgent"'`, about ten days kept;
+search "desired UI state", "requests MCL limit", "mitigation state").
+
+**The restart fixed nothing.** The old process wrote 93 on the plug-in at 09:44:22, macOS was in
+`PausedForMCL` at 09:45:22, and the app quit at 09:45:43. The new one started at 09:45:46.
+
+- **31 Oct 09:17:18: the limit was switched off.** A click in the running app (PID 2074, no second
+  process, so not a validation run), one second before `requests MCL limit: 100`, on battery. Only
+  the limit switch writes 100 there. No write followed at the plug-ins of 09:18, 09:22 and 19:34,
+  which only a limit that is off explains. It stayed off until 21:18:50.
+- **31 Oct 19:34:39 to 1 Nov 08:25:25: macOS calibrated its battery gauge.** `ocvmitigation` state
+  1, UI state `ChargingUpForGauging`. **This overrides the manual limit:** MCL targets of 86, 90,
+  96, 97 and 99 were written and macOS charged straight through them to 100 by 22:07. The record
+  names 10 Oct 11:12 beside this event (keys redacted), which is also the day of the earlier "94%
+  with a 55% limit" report, so about three weeks apart is an inference from one interval.
+- **1 Nov 08:49 to 09:44: the cable really was out.** powerd: `Disconnected VBUS:0`. 100 → 93.
+- **29–30 Oct 16:00 to 07:50: a real MenuSprite bug.** Cable in, `DischargingToMCL` at 66, 65, 64…
+  60. macOS paused at the hold, the shown level rounded one lower, `heldPercent`'s `min()` followed
+  it down, and the new limit started the next drain. Fixed: `Sailing.hold`.
+- **28 Oct, 50 → 67%:** `requests MCL limit: 100` at 23:01:38 and 23:01:54, then 66 only at
+  23:16:13. Fifteen minutes uncapped during that night's experiments.
+- **The hold rising 86 → 90 → 96 → 97 → 99 during gauging** came from the latch being cleared: a
+  missed reading counted as "not holding", and every `setLimit` cleared it through `setTopUp(false)`.
+  Both fixed. The exact trigger of each step is not recorded.
+
+Now: `MSPowerUI.chargingStateName()` reads macOS's state without privilege (`stringForSmartChargingUIState:`;
+18 = gauging). While it reads `ChargingUpForGauging`, `reconcileLimit` writes nothing and every
+surface says macOS is calibrating; the first power event after it ends holds the level where it
+landed. **Nothing here stops the calibration, and nothing should try:** the override is powerd's,
+and it keeps the percentage honest. Above the limit the level stays until Discharge or unplugged use.
+The new hold rule (no chase) has unit tests but has not yet run through a whole night on hardware.
 
 ## Sailing (added the same evening)
 
@@ -146,12 +196,34 @@ SMC key `ACLC`, written only by the helper, only with the values below:
 | 4 | amber |
 | 6 | slow blink (amber) |
 
-The LED has no red; amber stands in. Shown: green while holding, amber while charging, blinking
-while discharging with the cable in, driven by the pack's signed current (±50 mA dead band).
+The LED has no red; amber stands in. Shown: green with the cable in, amber while charging, blinking
+only for a real discharge. The pack's signed current (±50 mA dead band) is not enough to say that:
+under heavy work the battery gives power with the cable in as a matter of course, and blinking for
+it was the old rule (Prerak, 1 Nov: "very annoying"). So the app sends `ledDraining` with every
+request (`Sailing.isRealDrain`): Discharge is on, or the level is below the limit minus sailing.
+Above the limit, and inside the sailing range, the light stays green whatever the pack is doing.
 macOS rewrites the key itself, so the helper re-applies it on every power-source change and
 every 15 s. The light returns to macOS on unplug, on sleep, when the setting is turned off,
 and when MenuSprite quits or stops answering. It is a setting (`power.magsafeLED`), on in
 Prerak's build.
+
+### Why a 100 W adapter still leaves the battery helping
+
+Measured on Nebula, 1 Nov 2026, with a one-second SMC log (`PDTR`, `PSTR`, `VD0R`, `ID0R`, `B0AC`,
+`B0AV`) through a GPU load. The charger offers 20 V 4.99 A, and macOS sets its own input ceiling
+below that: `PMUConfiguration` 4460 mA, `PMUConfigured` 4488 mA, both in `AppleSmartBattery`.
+
+| | Peak | Sustained |
+|---|---|---|
+| Mac (`PSTR`) | 162 W | 90 W |
+| Adapter (`PDTR`) | 85.9 W | 74–80 W |
+| Battery | 76.6 W | about 12 W |
+
+Current stopped at 4.48 A with the voltage sagging from 20.0 to 19.1 V, which is 86 W. That is a
+firmware ceiling and no software key raises it. Why the adapter settles lower than 86 W under
+sustained load, leaving the battery about 12 W, was not established. At 12 W the pack loses a
+point about every 3.5 minutes. Reviews report the same on the 14-inch M5 Max (input capped near 97 W even on
+140 W and 180 W chargers), so a stronger charger gains about 10 W at best.
 
 ## Limits and open points
 

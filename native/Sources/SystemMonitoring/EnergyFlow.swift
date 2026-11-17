@@ -48,6 +48,12 @@ public struct EnergyFlow: Sendable, Equatable {
 /// Histories break across gaps and invalid samples; an unavailable reading is
 /// never represented as a fabricated zero or a line bridging a long sleep.
 public enum EnergyChart {
+    /// The next round number at or above `value`: 1, 2, 2.5 or 5 times a power of ten.
+    public static func niceCeiling(_ value: Double) -> Double {
+        guard value > 0, value.isFinite else { return 1 }
+        let magnitude = pow(10, floor(log10(value)))
+        return ([1, 2, 2.5, 5, 10].first { $0 * magnitude >= value } ?? 10) * magnitude
+    }
     public static func segments(_ points: [HistoryPoint], maximumGap: TimeInterval, breaks: [Date] = []) -> [[HistoryPoint]] {
         var result: [[HistoryPoint]] = []
         var breakNext = false

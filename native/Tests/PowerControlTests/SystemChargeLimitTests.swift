@@ -28,10 +28,26 @@ private func record(_ policies: [[String: Any]]) throws -> Data {
     #expect(MagSafeLED.desired(pluggedIn: false, charging: true, amperage: 2000) == .system)
     #expect(MagSafeLED.desired(pluggedIn: nil, charging: false, amperage: nil) == .system)
     #expect(MagSafeLED.desired(pluggedIn: true, charging: true, amperage: 1500) == .amber)
-    #expect(MagSafeLED.desired(pluggedIn: true, charging: false, amperage: -1454) == .blinkAmber)
+    // Heavy work borrowing from the pack stays green; only a real discharge blinks.
+    #expect(MagSafeLED.desired(pluggedIn: true, charging: false, amperage: -5800) == .green)
+    #expect(MagSafeLED.desired(pluggedIn: true, charging: false, amperage: -1454, draining: true) == .blinkAmber)
+    #expect(MagSafeLED.desired(pluggedIn: true, charging: false, amperage: 0, draining: true) == .green)
+    #expect(MagSafeLED.desired(pluggedIn: true, charging: true, amperage: -900) == .amber)
     #expect(MagSafeLED.desired(pluggedIn: true, charging: false, amperage: 0) == .green)
     // Sensor noise around zero is holding, not charging or discharging.
     #expect(MagSafeLED.desired(pluggedIn: true, charging: false, amperage: -20) == .green)
+}
+@Test func onlyARealDrainCounts() {
+    // Limit 55, sailing 5: the range is 50 to 55, and above it the level is simply held.
+    #expect(!Sailing.isRealDrain(discharging: false, limit: 55, band: 5, percent: 93))
+    #expect(!Sailing.isRealDrain(discharging: false, limit: 55, band: 5, percent: 50))
+    #expect(Sailing.isRealDrain(discharging: false, limit: 55, band: 5, percent: 49))
+    #expect(Sailing.isRealDrain(discharging: true, limit: 55, band: 5, percent: 93))
+    // No limit on: nothing to leave. An unread level is never a drain.
+    #expect(!Sailing.isRealDrain(discharging: false, limit: nil, band: 5, percent: 20))
+    #expect(!Sailing.isRealDrain(discharging: false, limit: 55, band: 5, percent: nil))
+    // Sailing off: the range is the limit itself.
+    #expect(Sailing.isRealDrain(discharging: false, limit: 55, band: 0, percent: 54))
 }
 @Test func chargeLimitWriteNeedsRoot() {
     guard geteuid() != 0 else { return }
@@ -68,7 +84,14 @@ private final class LEDHardware: PowerHardware {
     defer { try? FileManager.default.removeItem(at: dir) }
     let c = PowerController(hardware: h, recoveryURL: dir.appendingPathComponent("r.json"), execute: { _, _ in "" })
     _ = c.handle(.init(.status, led: true))
-    #expect(h.led == .blinkAmber && c.active)
+    // The pack is giving 1.4 A: green, until the app says that is a real discharge.
+    #expect(h.led == .green && c.active)
+    _ = c.handle(.init(.status, led: true, ledDraining: true))
+    #expect(h.led == .blinkAmber)
+    _ = c.handle(.init(.status, led: true))
+    #expect(h.led == .blinkAmber, "A request that says nothing keeps the last answer")
+    _ = c.handle(.init(.status, led: true, ledDraining: false))
+    #expect(h.led == .green)
     h.flow = (true, 2100); c.updateLED()
     #expect(h.led == .amber)
     h.flow = (false, 0); c.updateLED()
@@ -114,4 +137,25 @@ private final class LEDHardware: PowerHardware {
     // Off means an exact limit.
     #expect(Sailing.target(limit: 55, band: 0, percent: 54, recharging: false) == (55, false))
     #expect(Sailing.target(limit: 55, band: 5, percent: nil, recharging: false) == (55, false))
+}
+
+// MARK: The hold above the limit
+
+@Test func holdStaysPutWhileTheShownLevelRoundsDown() {
+    // 29–30 Oct: following 65 → 64 restarted macOS's drain each time.
+    #expect(Sailing.hold(current: 65, percent: 64, pluggedIn: true, above: true) == 65)
+    #expect(Sailing.hold(current: 65, percent: 63, pluggedIn: true, above: true) == 65)
+}
+@Test func holdNeverRatchetsUp() {
+    #expect(Sailing.hold(current: 86, percent: 90, pluggedIn: true, above: true) == 86)
+}
+@Test func holdComesDownAfterARealDip() {
+    #expect(Sailing.hold(current: 90, percent: 85, pluggedIn: true, above: true) == 85)
+}
+@Test func holdSurvivesAMissedReadingButNotAnUnplug() {
+    #expect(Sailing.hold(current: 86, percent: nil, pluggedIn: true, above: false) == 86)
+    #expect(Sailing.hold(current: 86, percent: 87, pluggedIn: nil, above: false) == 86)
+    #expect(Sailing.hold(current: 86, percent: 87, pluggedIn: false, above: false) == nil)
+    #expect(Sailing.hold(current: nil, percent: 87, pluggedIn: true, above: true) == 87)
+    #expect(Sailing.hold(current: 56, percent: 55, pluggedIn: true, above: false) == nil)
 }

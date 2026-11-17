@@ -212,3 +212,56 @@ Charge-control write/readback, a full charge/top-up/discharge cycle and root XPC
 acceptance still require the user's approved handover from AlDente and administrator
 installation. Calibration, scheduling, heat-protection and complete AlDente Pro
 feature parity are not claimed by this dashboard slice.
+
+## The fixed board (1 November 2026)
+
+Prerak: "the UI below keeps jumping up and down, and that annoys the brain a lot." **Every section now
+has a fixed height and nothing below it moves.** The one exception is View all, which is asked for.
+
+- **Status line** under the bar is always present: what the battery is doing, or the warning. A warning
+  coming and going used to push the page down.
+- **Flow** is 204 pt. Adapter and Mac nodes are 76 pt, batteries 40 pt, pills 44 pt, all in fixed places.
+  Ribbons alone show the shares, scaled so the largest flow fills its node (they were points per watt).
+  The right side is always the same pills in the same order: top foreground app, Other apps, Background,
+  Display & system. The adapter residual is folded into Display & system, because a fifth pill appearing
+  at 0.05 W was one of the jumps.
+- **Categories are gone** (Prerak: "work, chat and those things are not accurate"). `PowerSides`: an app
+  with a Dock presence, or what was started from a terminal (Claude Code, a VM, a runtime), is foreground;
+  agents and the Mac's own processes are Background.
+- **Adapter card** is 72 pt and always there: icon tile, "100 W USB-C PD", port and cable, the voltage
+  steps as chips with the live one lit, and a bar of how much of the charger is in use (amber from 85%).
+  The small print is in its tooltip. Unplugged it reads "On battery" in the same space.
+- **Apps card** has six 36 pt rows: five foreground apps, then Background in a fixed last place. View all
+  lists everything.
+- **Controls** replaces the Limit and grid panels that pushed the page down, and the Power Controls
+  window link: the top-right pill swaps the readings for `PowerView` in the same panel (with Low Power
+  Mode, fans and this board's options). The hosted page exists only while showing. The separate window stays.
+
+## History charts (1 November 2026)
+
+One period control drives both charts: 24 Hours, 48 Hours, This Week, 7 Days, This Month, 30 Days
+(`HistoryRange`). This Week and This Month draw the whole period, so a bar keeps its place. "Voltage" in
+the request is shown as watts: the adapter sits at a flat 20 V, so its min and max say nothing. Hovering
+a bar replaces the card's summary line at once, in place, with no tooltip delay and no layout change.
+
+**Battery Level:** the shown level as bars (15 min, 30 min, 3 h or 12 h), shaded with a strip below while on
+power, as macOS draws it. Summary: charged, drained, time on power. Charged and drained add up the level's
+movement and ignore a 1-point wobble, so a hold does not count as charging. `BatteryHistoryStore` appends to
+`battery-history.csv` only when the level or source changes, inside the power events already handled: no
+timer, kept 62 days. A level between two observations is interpolated, so a stretch MenuSprite was not
+running is a straight line. `pmset -g log` is read once, at background priority, to fill the file: 119 MB
+of output, about 7 days back. Never read it on open.
+
+**Power Used:** energy per bar (1 h, 6 h or 1 day), adapter and battery stacked. Summary: total, from battery,
+average, peak. Hover: Wh, average, minimum, maximum. macOS keeps no history of this an app can read without
+root, so `PowerHistoryStore` reads SMC `PSTR` every 30 s (10 s tolerance) in the running app and adds it to
+hourly slots on the local clock, in `power-history.csv`, 62 days. **It has no backfill: history starts on
+1 Nov 2026.** A sleeping Mac adds nothing, so the figures are awake energy. A finished hour is appended at
+each new hour, at sleep and on quit, and a later copy of a slot wins. Measured at rest: 0.3% CPU.
+
+The adapter card reads `AppleSmartBattery.AdapterDetails` plus the winning `IOPortFeaturePowerSource` and its
+CC transport, only while a battery page is open. Apple adapters publish name, manufacturer, model, serial,
+hardware and firmware. Nebula's 100 W charger publishes none: `pd charger`, 20 V 4.99 A and its voltage steps.
+The `(SOP1)` vendor is the cable's marker chip, not the charger.
+
+`--energy-render <dir> --energy-preview` draws a made-up adapter and histories, plus week, month and Controls pages.

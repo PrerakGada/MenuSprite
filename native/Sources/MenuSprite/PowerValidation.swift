@@ -154,7 +154,7 @@ final class PowerValidation {
                     }
                     store.setLEDControl(true); try await settle(); state("led on")
                     let flow = BatteryHardware().batteryFlow()
-                    let expected = MagSafeLED.desired(pluggedIn: true, charging: flow?.charging ?? false, amperage: flow?.amperage)
+                    let expected = MagSafeLED.desired(pluggedIn: true, charging: flow?.charging ?? false, amperage: flow?.amperage, draining: store.ledShowsDrain)
                     check("Helper reports LED control on", store.snapshot.ledControl == true)
                     check("MagSafe LED shows \(expected)", store.snapshot.led == expected)
                     try await pause(6)

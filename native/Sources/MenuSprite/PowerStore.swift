@@ -47,6 +47,13 @@ final class PowerStore: ObservableObject {
     /// The limit PowerUI reports, and the policy powerd is actually enforcing.
     @Published private(set) var systemLimit: Int?
     @Published private(set) var enforced: EnforcedChargeLimit?
+    /// macOS is charging to full to recalibrate its battery gauge, which overrides every limit.
+    /// Its state `ChargingUpForGauging`; seen 31 Oct 19:34 to 1 Nov 08:25. `docs/charge-limit.md`.
+    @Published private(set) var macOSCalibrating = false
+    /// The connected adapter, read only while a battery page is open.
+    @Published private(set) var powerAdapter: PowerAdapterInfo?
+    let history = BatteryHistoryStore()
+    let powerHistory = PowerHistoryStore()
     /// Signed pack current in mA, negative while the Mac runs from the battery.
     @Published private(set) var batteryAmperage: Int?
     /// Charge to 100% once; the saved limit returns when the cable is unplugged.
@@ -63,8 +70,7 @@ final class PowerStore: ObservableObject {
     /// Sailing band in percent (0 = an exact limit): no top-up until the level falls this far below the limit.
     @Published private(set) var sailingBand = 5
     private var sailRecharging = false
-    /// The level held above the limit. It only moves down while plugged in: macOS tops a held level up
-    /// to the next whole percent, and following the reading up would ratchet the hold to full.
+    /// The level held above the limit, fixed at plug-in or when a limit is chosen (`Sailing.hold`).
     private var aboveLimitHold: Int?
     /// The pack's own state of charge (`BatteryHardware.stateOfCharge`), read with the limit state.
     private var chargeLevel: Int?
@@ -294,6 +300,9 @@ final class PowerStore: ObservableObject {
         }
         snapshot.chargingAllowed = current.chargingAllowed; snapshot.adapterEnabled = current.adapterEnabled
         snapshot.chargeCurrent = current.chargeCurrent; snapshot.batteryVoltage = current.batteryVoltage
+        history.record(percent: current.percent, onPower: current.pluggedIn)
+        let adapter = pageOpen && current.pluggedIn == true ? PowerAdapterInfo.current() : nil
+        if adapter != powerAdapter { powerAdapter = adapter }
         if usesSystemLimit { readLimitState() }
         batteryConflict = NSWorkspace.shared.runningApplications.first { app in
             let name = app.localizedName ?? ""
@@ -325,6 +334,7 @@ final class PowerStore: ObservableObject {
     /// Called once the app is running for real (not in validation modes): the global shortcut and
     /// the optional start-on-open session.
     func startKeepAwakeServices() {
+        history.start(); powerHistory.start()
         applyAwakeShortcut()
         if awakeOnLaunch && !awake { startAwake() }
     }
@@ -354,6 +364,7 @@ final class PowerStore: ObservableObject {
         reconcileAwake()
     }
     func handleSleep() {
+        powerHistory.flush()
         expiry?.cancel(); expiry = nil; session.sleep(); manualUntil = nil; releaseAssertions()
         if snapshot.mode != .off || snapshot.lidActive { send(.init(.stopAll)) }
     }
@@ -573,10 +584,7 @@ final class PowerStore: ObservableObject {
     }
     /// The pack's level as powerd measures it, which the shown percentage runs ahead of.
     private var policyPercent: Int? { chargeLevel ?? snapshot.percent }
-    private var heldPercent: Int? {
-        guard let percent = policyPercent else { return nil }
-        return aboveLimitHold.map { min($0, percent) } ?? percent
-    }
+    private var heldPercent: Int? { aboveLimitHold ?? policyPercent }
     /// Plugged in above the limit with no discharge asked for: the cable runs the Mac and the pack stays put.
     var isHoldingAboveLimit: Bool {
         saverEnabled && !topUpActive && !dischargeActive && snapshot.pluggedIn == true && (policyPercent ?? 0) > band.upper
@@ -591,6 +599,12 @@ final class PowerStore: ObservableObject {
     var isSailing: Bool {
         saverEnabled && !topUpActive && snapshot.pluggedIn == true && sailTarget.limit < band.upper
     }
+    /// The pack giving power means something for the MagSafe light. Heavy work borrowing from it inside
+    /// the sailing range does not count; Discharge, or a level below that range, does.
+    var ledShowsDrain: Bool {
+        Sailing.isRealDrain(discharging: dischargeActive || runningOnBatteryByChoice, limit: saverEnabled ? band.upper : nil,
+                            band: sailingBand, percent: policyPercent)
+    }
     /// macOS is running the Mac from its battery to reach the limit, cable connected.
     var isDraining: Bool {
         // powerd compares its limit with the pack's own level, not the shown one.
@@ -603,10 +617,15 @@ final class PowerStore: ObservableObject {
         guard let systemLimit else { return false }
         return percent > systemLimit && (batteryAmperage ?? 0) < -50
     }
+    /// Why the level is climbing past the limit. Nothing is wrong, and nothing here can stop it.
+    var calibrationNote: String? {
+        macOSCalibrating && saverEnabled ? "macOS is calibrating the battery: it charges to 100% and ignores every limit until that finishes. Your \(band.upper)% limit then applies again." : nil
+    }
     /// What the pack and macOS are doing, in the words every surface uses.
     var limitStatus: String {
         guard usesSystemLimit else { return chargeStatus }
         if let batteryConflict { return "\(batteryConflict) is also running" }
+        if let calibrationNote { return calibrationNote }
         guard saverEnabled else { return systemLimit.map { $0 < 100 ? "macOS limit \($0)% · not managed by MenuSprite" : "Charge limit off" } ?? "Charge limit off" }
         let target = desiredSystemLimit
         if let systemLimit, systemLimit != target { return "Applying \(target)%… macOS reports \(systemLimit)%" }
@@ -652,12 +671,14 @@ final class PowerStore: ObservableObject {
         send(.init(.status))
         if !on { disconnectIfIdle() }
     }
-    private func setTopUp(_ on: Bool) { topUpActive = on; aboveLimitHold = nil; preferences.set(on, forKey: "power.topUp") }
-    private func setDischarge(_ on: Bool) { dischargeActive = on; aboveLimitHold = nil; preferences.set(on, forKey: "power.discharge") }
+    // Only a real change restarts the hold: choosing a limit calls setTopUp(false) every time.
+    private func setTopUp(_ on: Bool) { if on != topUpActive { aboveLimitHold = nil }; topUpActive = on; preferences.set(on, forKey: "power.topUp") }
+    private func setDischarge(_ on: Bool) { if on != dischargeActive { aboveLimitHold = nil }; dischargeActive = on; preferences.set(on, forKey: "power.discharge") }
     private func readLimitState() {
         let limit = MSPowerUI.currentLimit()
         systemLimit = limit > 0 ? limit : nil
         enforced = EnforcedChargeLimit.current()
+        macOSCalibrating = MSPowerUI.chargingStateName() == "ChargingUpForGauging"
         batteryAmperage = BatteryHardware().batteryFlow()?.amperage
         chargeLevel = BatteryHardware.stateOfCharge()
     }
@@ -671,7 +692,11 @@ final class PowerStore: ObservableObject {
         if dischargeActive, let percent = policyPercent, percent <= band.upper { setDischarge(false) }
         guard saverEnabled, batteryConflict == nil else { aboveLimitHold = nil; return }
         readLimitState()
-        aboveLimitHold = isHoldingAboveLimit ? heldPercent : nil
+        // macOS ignores the limit while it calibrates; writing would only chase the climbing level.
+        // The first power event after it ends sets the hold where the level landed.
+        if macOSCalibrating { aboveLimitHold = nil; return }
+        aboveLimitHold = Sailing.hold(current: aboveLimitHold, percent: policyPercent, pluggedIn: snapshot.pluggedIn,
+                                      above: !topUpActive && !dischargeActive && (policyPercent ?? 0) > band.upper)
         let sail = sailTarget
         if sail.recharging != sailRecharging { sailRecharging = sail.recharging; preferences.set(sail.recharging, forKey:"power.sailRecharging") }
         // macOS does not charge on battery, so there is nothing to hold; the plug-in event writes.
@@ -778,6 +803,7 @@ final class PowerStore: ObservableObject {
         guard !refreshing || request.action != .status else { return }
         var request = request
         request.led = ledControl
+        request.ledDraining = ledShowsDrain
         request.fans = fanTarget
         let wroteLimit = request.action == .chargeLimit
         let switchedLowPower = request.action == .lowPower || request.action == .fans
@@ -900,6 +926,7 @@ final class PowerStore: ObservableObject {
         }
     }
     func shutdown() {
+        powerHistory.flush()
         expiry?.cancel(); heartbeat?.invalidate(); releaseAssertions()
         // Invalidating the sole authenticated connection tells the helper to restore.
         connection?.invalidate(); connection = nil
