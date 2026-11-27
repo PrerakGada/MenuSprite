@@ -75,7 +75,7 @@ struct ScreenRecordingNote: View {
                 Label("Needs Screen Recording to match any wallpaper. Without it the strip uses the wallpaper's picture file, and shows glass for Aerials and pictures whose file is gone.", systemImage: "exclamationmark.circle.fill")
                     .labelStyle(NoteLabel(tint: .orange))
                 if !compact {
-                    Text("MenuSprite reads only the wallpaper behind the menu bar, once when it changes. Nothing is recorded or kept beyond that strip of pixels.")
+                    Text("MenuSprite reads only the wallpaper and macOS's shading behind the menu bar, never an app's windows: after an app switch or unlock, and every 30 seconds. Nothing is recorded or kept beyond that strip of pixels.")
                         .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 HStack(spacing: 8) {
