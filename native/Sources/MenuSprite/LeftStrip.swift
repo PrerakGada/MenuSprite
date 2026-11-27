@@ -301,7 +301,14 @@ final class LeftStrip {
             pill.frame = NSRect(origin: .zero, size: frame.size)
             pill.layer?.cornerRadius = 0
             pill.layer?.backgroundColor = nil
-            if shownSlice !== slice { pill.layer?.contents = slice; shownSlice = slice }
+            if shownSlice !== slice {
+                // A new capture follows the bar's shading as it eases between apps; fade rather than jump.
+                if shownSlice != nil {
+                    let fadeIn = CATransition(); fadeIn.type = .fade; fadeIn.duration = 0.35
+                    pill.layer?.add(fadeIn, forKey: "slice")
+                }
+                pill.layer?.contents = slice; shownSlice = slice
+            }
             pill.layer?.contentsGravity = .resize
             pill.layer?.masksToBounds = false
             glass.isHidden = true

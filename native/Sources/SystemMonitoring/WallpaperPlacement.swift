@@ -50,27 +50,4 @@ public enum WallpaperPlacement {
         guard let last = sorted.last else { return nil }
         return sorted.last(where: { $0.time <= dayFraction })?.index ?? last.index
     }
-
-    /// How much darker the real bar is than the bare capture, per pixel column, from two captures of the
-    /// bar's rows: `bare` without the menu bar's own window, `bar` with it. Each column's median luma is
-    /// compared, so menu titles (a minority of any column's rows) do not count; the result is smoothed over
-    /// `radius` columns and never negative. All zeros when the shading is not in the menu bar's window.
-    /// Pixels are 4 bytes; `channels` gives the byte offsets of red, green and blue.
-    public static func columnShading(bare: [UInt8], bar: [UInt8], width: Int, height: Int, bytesPerRow: Int,
-                                     channels: (Int, Int, Int), radius: Int = 6) -> [Double] {
-        guard width > 0, height > 0, bare.count >= bytesPerRow * height, bar.count >= bytesPerRow * height else { return [] }
-        func median(_ pixels: [UInt8], _ x: Int) -> Double {
-            var lumas = (0..<height).map { y -> Double in
-                let i = y * bytesPerRow + x * 4
-                return 0.2126 * Double(pixels[i + channels.0]) + 0.7152 * Double(pixels[i + channels.1]) + 0.0722 * Double(pixels[i + channels.2])
-            }
-            lumas.sort()
-            return lumas[lumas.count / 2]
-        }
-        let raw = (0..<width).map { max(0, median(bare, $0) - median(bar, $0)) }
-        return (0..<width).map { x in
-            let range = max(0, x - radius)...min(width - 1, x + radius)
-            return range.reduce(0) { $0 + raw[$1] } / Double(range.count)
-        }
-    }
 }

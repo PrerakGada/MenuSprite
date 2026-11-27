@@ -29,14 +29,16 @@ over those menus, so the right side keeps its room for everything else.
     wallpaper's own pixels under the sprites, full bar height and square, and reads as part of the bar. Sprites
     take the menu bar's appearance, like the right side. `WallpaperBand` gets the picture from:
     1. **The screen**, only if MenuSprite already has Screen Recording (never asked for on its own; the
-       *Allow Screen Recording…* button on the page and the hub card asks; a second press opens the settings pane). The bar's rows of the display are captured without the window
-       server's `Menubar` window and MenuSprite's own windows. On macOS 27 every app's menu titles and the status
-       items are drawn by that `Menubar` window (measured 27 Nov: leaving the front app out removed nothing;
-       leaving `Menubar` out removed all text; the window's owner is the window server process, so match it by
-       title and main-menu level, and capture nothing if it is not found). A second shot with `Menubar` in gives how much darker each pixel
-       column really is, and that shading is laid back on (`WallpaperPlacement.columnShading`), in case it lives
-       in that window; on macOS 27.2 it is not (it is the `underbelly` window, kept in), and the bare shot matched
-       the screen within 2/255. Seen on screen 27 Nov ~13:05. About 0.1–0.4 s, 0.9 MB kept. Exact for Aerials, shuffles, dynamic and third-party wallpapers.
+       *Allow Screen Recording…* button on the page and the hub card asks; a second press opens the settings pane).
+       The bar's rows are captured from **only the windows below every app** (`windowLayer < 0`): on macOS 27.2
+       WindowManager's `Wallpaper` and the window server's `underbelly`, which draws the shading behind the bar.
+       Menu titles (the window server's `Menubar` window, main-menu level) and every app window are above, so they
+       are never in the picture. **The shading follows the app in front** (one spot read 112 with iTerm in front,
+       68 with Preview, 27 Nov), so the strip captures again 0.6 s and 1.5 s after every app switch, every 30 s,
+       and fades between captures. The first build excluded only `Menubar` and so also copied a screenshot tool's
+       dimming overlay once, leaving a dark box until the next refresh (Prerak's screenshot, 27 Nov 13:26). About
+       0.1 s per capture, 0.9 MB kept. Exact for Aerials, shuffles, dynamic and third-party wallpapers; matched the
+       live bar within 1/255 across app switches.
     2. **The picture file** otherwise (`NSWorkspace.desktopImageURL` + `desktopImageOptions`): decoded once at
        the size needed, placed as the desktop places it (Fill/Fit/Stretch/Centre, `WallpaperPlacement.rect`), the
        right picture of a dynamic HEIC (`h24` schedule, else its light/dark pair), and the bar's shading imitated.
@@ -45,9 +47,8 @@ over those menus, so the right side keeps its room for everything else.
     **macOS darkens light wallpaper behind the menu bar** (measured 27 Nov, macOS 27.2.1, comparing the screen
     with the bare wallpaper): every channel drops by about ¾ of how far the pixel's luma is above 110/255; dark
     areas are untouched (192,168,161 → 145,121,114; 49,83,125 unchanged). Raw wallpaper would show as a lighter box.
-    The band is refreshed on unlock (+1.5 s and +5 s, as Aerials settle), wake, space change (+0.8 s), screen
-    change, app switches (at most every 15 s) and every two minutes. Changed 27 Nov from ten minutes: a band
-    captured while the screen was briefly dimmed (relaunch after the Screen Recording grant) left a dark box. A 3 pt fade at each end hides any seam.
+    The band is also refreshed on unlock (+1.5 s and +5 s, as Aerials settle), wake, space change (+0.8 s) and
+    screen change. A 3 pt fade at each end hides any seam.
   - **Glass**: a dark frosted pill (`.hudWindow` behind-window material), tinted by whatever is under it.
   - **Black pill**: the old look.
   In a **full-screen space** the strip stays a black pill whatever the choice, because macOS draws the bar black

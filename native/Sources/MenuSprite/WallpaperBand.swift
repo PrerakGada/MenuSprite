@@ -9,10 +9,10 @@ import UniformTypeIdentifiers
 /// so the wallpaper's own pixels there make the strip disappear into the bar.
 ///
 /// Two sources, best first:
-/// - **The screen** when MenuSprite already has Screen Recording: the bar's rows of the display without the
-///   menu titles, captured on every likely change and every two minutes (about 0.1 s, 0.9 MB kept). Exact for every
-///   kind of wallpaper, including Aerials that settle on a new frame at every unlock, shuffles and dynamic
-///   HEICs, and it includes the shading macOS lays behind the bar.
+/// - **The screen** when MenuSprite already has Screen Recording: the bar's rows of only the windows below
+///   every app (wallpaper and macOS's shading behind the bar), captured after every app switch and every 30 s
+///   (about 0.1 s, 0.9 MB kept). Exact for every kind of wallpaper, including Aerials that settle on a new
+///   frame at every unlock, shuffles and dynamic HEICs.
 ///   Screen Recording is never asked for here; the hub's Left strip card offers it.
 /// - **The picture file** otherwise (`NSWorkspace.desktopImageURL`): decoded once at the size needed,
 ///   placed the way the desktop places it, the right picture of a time-of-day HEIC, with the bar's shading
@@ -32,7 +32,7 @@ final class WallpaperBand {
     private(set) var band: Band?
     /// A new band is ready; the strip re-lays itself out.
     var changed: (() -> Void)?
-    /// Bumped whenever the wallpaper may have changed: unlock, wake, space or screen change, app switch (15 s apart), every two minutes.
+    /// Bumped whenever the wallpaper or the bar's shading may have changed: unlock, wake, space or screen change, app switch, every 30 s.
     private var generation = 0
     private var requested: String?
     private var work: Task<Void, Never>?
@@ -59,19 +59,15 @@ final class WallpaperBand {
                 self?.invalidate(); self?.invalidate(after: [1.5, 5.0])
             }
         }))
-        // A capture taken while something passed over the desktop (a system dialog dimming the screen, a
-        // relaunch after the Screen Recording grant: seen 27 Nov, the strip kept a half-dark copy) must not
-        // linger, so look again on app switches, at most every 15 s.
+        // The shading behind the bar follows the app in front, and eases in over a moment: look once it has
+        // mostly settled and again when it has.
         observers.append((workspace, workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, ProcessInfo.processInfo.systemUptime - self.lastInvalidated >= 15 else { return }
-                self.invalidate(after: [0.3])
-            }
+            MainActor.assumeIsolated { self?.invalidate(after: [0.6, 1.5]) }
         }))
-        // Shuffles, time-of-day pictures and anything else that changes on its own clock, with no
-        // notification to hear. Two small captures every two minutes.
-        let timer = Timer(timeInterval: 120, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.invalidate() } }
-        timer.tolerance = 20
+        // Shuffles, time-of-day pictures and shading that changes inside one app (a window moved or scrolled
+        // under the bar), with no notification to hear: one small capture every 30 s.
+        let timer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.invalidate() } }
+        timer.tolerance = 5
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
     }
@@ -84,10 +80,7 @@ final class WallpaperBand {
         band = nil
     }
 
-    private var lastInvalidated: TimeInterval = 0
-
     func invalidate() {
-        lastInvalidated = ProcessInfo.processInfo.systemUptime
         generation += 1
         changed?()
     }
@@ -129,61 +122,27 @@ final class WallpaperBand {
 
     // MARK: The screen
 
-    /// The screen under the menu bar as it would look with no menu titles. On macOS 27 the titles of every
-    /// app, and the status items, are drawn by the window server's own "Menubar" window (seen 27 Nov 2026:
-    /// leaving out the front app removed nothing; the window's owner is the window server's process, not nil), so the bar's rows are captured once without that window
-    /// and MenuSprite's own (the strip), and once with the menu bar but still without MenuSprite. If macOS's
-    /// legibility shading belongs to the Menubar window, the bare shot lacks it (on macOS 27.2 it does not: it is
-    /// the "underbelly" window, which stays in, and the bare shot matched the screen within 2/255); the second shot gives how
-    /// much darker each column really is, and that is laid back on (`WallpaperPlacement.columnShading`).
+    /// The screen under the menu bar as it would look with no menu titles: only the windows below every app
+    /// are captured, for the bar's rows. On macOS 27.2 (measured 27 Nov 2026) those are WindowManager's
+    /// "Wallpaper" and the window server's "underbelly", which draws the shading behind the bar; that shading
+    /// changes with the app in front (one spot read 112 with iTerm in front, 68 with Preview), which is why
+    /// the strip looks again after every app switch. The menu titles live in the window server's "Menubar"
+    /// window at the main-menu level and app windows sit above level 0, so neither is in the picture, and
+    /// neither is a screenshot tool's dimming overlay (one was copied once and left a dark box).
     /// Run only on a desktop space: in a full-screen space the bar is black and so is the strip.
     nonisolated static func capture(display: CGDirectDisplayID, screenWidth: CGFloat, scale: CGFloat, barHeight: CGFloat) async -> CGImage? {
         guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
               let target = content.displays.first(where: { $0.displayID == display }) else { return nil }
-        let own = content.windows.filter { $0.owningApplication?.processID == ProcessInfo.processInfo.processIdentifier }
-        // Owned by the window server's own process (no bundle ID), at the main menu level. Without it found,
-        // a capture would hold the very menu titles the strip hides, so there is no screen band at all.
-        let menuLevel = Int(CGWindowLevelForKey(.mainMenuWindow))
-        let menuBar = content.windows.filter { $0.title == "Menubar" && $0.windowLayer == menuLevel }
-        guard !menuBar.isEmpty else { return nil }
+        let below = content.windows.filter { $0.windowLayer < 0 && $0.isOnScreen && $0.frame.intersects(target.frame) }
+        // Without the wallpaper there is nothing true to copy.
+        guard below.contains(where: { ($0.title ?? "").contains("Wallpaper") }) else { return nil }
         let configuration = SCStreamConfiguration()
         configuration.sourceRect = CGRect(x: 0, y: 0, width: screenWidth, height: barHeight)
         configuration.width = Int((screenWidth * scale).rounded())
         configuration.height = Int((barHeight * scale).rounded())
         configuration.showsCursor = false
-        guard let bare = try? await SCScreenshotManager.captureImage(
-                contentFilter: SCContentFilter(display: target, excludingWindows: own + menuBar), configuration: configuration) else { return nil }
-        guard let bar = try? await SCScreenshotManager.captureImage(
-                contentFilter: SCContentFilter(display: target, excludingWindows: own), configuration: configuration) else { return bare }
-        return shade(bare, like: bar) ?? bare
-    }
-
-    /// `bare` darkened column by column to match `bar`, every channel by the same amount, as macOS does.
-    nonisolated static func shade(_ bare: CGImage, like bar: CGImage) -> CGImage? {
-        let width = bare.width, height = bare.height
-        guard bar.width == width, bar.height == height,
-              let space = bare.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
-        func context() -> CGContext? {
-            CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
-                      space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-        }
-        guard let bareContext = context(), let barContext = context(),
-              let bareData = bareContext.data?.assumingMemoryBound(to: UInt8.self),
-              let barData = barContext.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
-        let rect = CGRect(x: 0, y: 0, width: width, height: height)
-        bareContext.draw(bare, in: rect); barContext.draw(bar, in: rect)
-        let count = width * height * 4
-        let shading = WallpaperPlacement.columnShading(bare: Array(UnsafeBufferPointer(start: bareData, count: count)),
-                                                       bar: Array(UnsafeBufferPointer(start: barData, count: count)),
-                                                       width: width, height: height, bytesPerRow: width * 4, channels: (0, 1, 2))
-        guard shading.contains(where: { $0 >= 1 }) else { return bare }
-        for y in 0..<height {
-            for x in 0..<width where shading[x] >= 0.5 {
-                let p = bareData + y * width * 4 + x * 4
-                for c in 0..<3 { p[c] = UInt8(max(0, Double(p[c]) - shading[x]).rounded()) }
-            }
-        }
-        return bareContext.makeImage()
+        return try? await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(display: target, including: below),
+                                                           configuration: configuration)
     }
 
     // MARK: The picture file

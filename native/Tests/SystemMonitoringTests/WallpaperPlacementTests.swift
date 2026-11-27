@@ -38,20 +38,4 @@ import Testing
         #expect(WallpaperPlacement.timedIndex(entries, dayFraction: 0.1) == 2)
         #expect(WallpaperPlacement.timedIndex([], dayFraction: 0.1) == nil)
     }
-
-    @Test func shadingIgnoresMenuTitles() {
-        // Bare wallpaper 180 grey; the real bar is 40 darker, with white title rows over a third of it.
-        let width = 20, height = 30
-        var bare = [UInt8](repeating: 180, count: width * height * 4)
-        var bar = [UInt8](repeating: 140, count: width * height * 4)
-        for y in 10..<20 { for x in 5..<12 { for c in 0..<3 { bar[(y * width + x) * 4 + c] = 255 } } }
-        let shading = WallpaperPlacement.columnShading(bare: bare, bar: bar, width: width, height: height,
-                                                       bytesPerRow: width * 4, channels: (0, 1, 2), radius: 2)
-        #expect(shading.count == width)
-        #expect(shading.allSatisfy { abs($0 - 40) < 0.001 })
-        // Already shaded alike: nothing to add.
-        bare = bar
-        #expect(WallpaperPlacement.columnShading(bare: bare, bar: bar, width: width, height: height,
-                                                 bytesPerRow: width * 4, channels: (0, 1, 2)).allSatisfy { $0 == 0 })
-    }
 }
