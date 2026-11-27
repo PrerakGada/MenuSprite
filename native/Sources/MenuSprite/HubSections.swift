@@ -307,18 +307,15 @@ struct HubSpritesSection: View {
     var body: some View {
         HubScroll {
             HubCard(title: "Left strip") {
-                Picker("Pointing at the strip", selection: $placement.reveal) {
-                    ForEach(SpritePlacement.Reveal.allCases) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.radioGroup).labelsHidden().font(.system(size: 12))
-                if placement.reveal == .hover {
-                    Picker("Menus after resting for", selection: $placement.hoverDelay) {
-                        ForEach(SpritePlacement.hoverDelays, id: \.self) { Text("\($0.formatted()) s").tag($0) }
-                    }
-                    .font(.system(size: 12)).fixedSize()
-                }
+                LeftStripControls(compact: true)
                 Text("Put a sprite there from its right-click menu or the studio's Left | Right switch. Drag strip sprites to reorder them.")
                     .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Button("Left strip settings…") {
+                    // The Sprites window opens on its Left strip page.
+                    UserDefaults.standard.set("strip", forKey: "MenuSprite.SpritesPane")
+                    close(); actions.openSprites()
+                }
+                .controlSize(.small)
             }
             if monitoring.sprites.isEmpty {
                 HubCard {

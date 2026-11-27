@@ -35,6 +35,29 @@ final class SpritePlacement: ObservableObject {
         willSet { objectWillChange.send() }
     }
 
+    /// What lies under the strip's sprites. Friends found the black pill loud on light wallpapers (27 Nov
+    /// 2026), so the default paints the wallpaper itself and the strip melts into the bar.
+    enum Background: String, CaseIterable, Identifiable {
+        case wallpaper, glass, black
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .wallpaper: "Wallpaper · blends into the menu bar"
+            case .glass: "Glass · a dark frosted pill"
+            case .black: "Black pill"
+            }
+        }
+    }
+    private static let backgroundKey = "MenuSprite.LeftStripBackground"
+    var background: Background {
+        willSet { objectWillChange.send() }
+        didSet {
+            guard background != oldValue else { return }
+            defaults.set(background.rawValue, forKey: Self.backgroundKey)
+            changed?()
+        }
+    }
+
     static let hoverDelays: [Double] = [0.5, 1, 1.5, 2, 3]
     private static let delayKey = "MenuSprite.LeftStripHoverDelay"
     /// Seconds of resting on the strip before it fades to show the app's menus.
@@ -48,9 +71,29 @@ final class SpritePlacement: ObservableObject {
         hoverDelay = (defaults.object(forKey: Self.delayKey) as? Double).map { min(max($0, 0.2), 10) } ?? 1
         left = Set((defaults.stringArray(forKey: Self.key) ?? []).compactMap(UUID.init(uuidString:)))
         reveal = defaults.string(forKey: Self.revealKey).flatMap(Reveal.init(rawValue:)) ?? .hover
+        background = defaults.string(forKey: Self.backgroundKey).flatMap(Background.init(rawValue:)) ?? .wallpaper
+        enabled = defaults.object(forKey: Self.enabledKey) as? Bool ?? true
     }
+    private static let enabledKey = "MenuSprite.LeftStripEnabled"
+    /// The strip as a whole. Off puts its sprites back on the right side without forgetting which they were,
+    /// so turning it on again restores the same strip.
+    var enabled: Bool {
+        willSet { objectWillChange.send() }
+        didSet {
+            guard enabled != oldValue else { return }
+            defaults.set(enabled, forKey: Self.enabledKey)
+            changed?()
+        }
+    }
+
+    /// Where the sprite is placed, whether or not the strip is on.
     func isLeft(_ id: UUID) -> Bool { left.contains(id) }
+    /// Where the sprite actually sits now.
+    func showsLeft(_ id: UUID) -> Bool { enabled && left.contains(id) }
+    var leftCount: Int { left.count }
     func setLeft(_ id: UUID, _ value: Bool) {
+        // Placing a sprite on the strip is a request to see it there.
+        if value, !enabled { enabled = true }
         guard isLeft(id) != value else { return }
         objectWillChange.send()
         if value { left.insert(id) } else { left.remove(id) }
@@ -113,6 +156,12 @@ final class LeftStrip {
     private let panel = StripPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
     private let root = StripRootView()
     private let pill = NSView()
+    /// The frosted pill for the Glass background, and for Wallpaper when no wallpaper could be read.
+    private let glass = NSVisualEffectView()
+    private let fade = CAGradientLayer()
+    private let wallpaper = WallpaperBand()
+    /// What the wallpaper slice was cut for, so a relayout with nothing changed does no image work.
+    private var sliceKey: String?
     private var buttons: [NSButton] = []
     private var ids: [UUID] = []
     /// Called with the strip's sprites in their new order after one is dragged.
@@ -142,11 +191,16 @@ final class LeftStrip {
         panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = false
         panel.isReleasedWhenClosed = false; panel.hidesOnDeactivate = false; panel.animationBehavior = .none
         joinSpaces()
-        // Black like the Island, so sprites drawn for a dark bar (white numbers) stay readable.
         panel.appearance = NSAppearance(named: .darkAqua)
         pill.wantsLayer = true
-        pill.layer?.backgroundColor = NSColor.black.cgColor
+        glass.material = .hudWindow
+        glass.blendingMode = .behindWindow
+        glass.state = .active
+        glass.isHidden = true
+        pill.addSubview(glass)
+        fade.startPoint = CGPoint(x: 0, y: 0.5); fade.endPoint = CGPoint(x: 1, y: 0.5)
         root.addSubview(pill)
+        wallpaper.changed = { [weak self] in self?.relayout() }
         root.entered = { [weak self] in self?.watchPointer() }
         panel.contentView = root
 
@@ -175,6 +229,7 @@ final class LeftStrip {
         for (center, observer) in observers { center.removeObserver(observer) }
         observers = []
         pointerTimer?.invalidate(); pointerTimer = nil
+        wallpaper.tearDown()
         for button in buttons { button.removeFromSuperview() }
         buttons = []
         panel.orderOut(nil)
@@ -210,14 +265,100 @@ final class LeftStrip {
         guard let span = LeftStripLayout.span(start: start, menusEnd: menus?.end.map(Double.init), limit: limit, content: content) else { hide(); return }
         let frame = NSRect(x: span.x, y: bar.minY, width: span.width, height: bar.height).integral
         if panel.frame != frame { panel.setFrame(frame, display: false) }
-        let inset: CGFloat = bar.height > 30 ? 4 : 2
-        pill.frame = NSRect(x: 0, y: inset, width: frame.width, height: frame.height - inset * 2)
-        pill.layer?.cornerRadius = pill.frame.height / 2
+        applyBackground(frame: frame, screen: screen, barHeight: bar.height)
         placeButtons(animated: false)
         if !panel.isVisible { panel.alphaValue = revealed ? 0 : 1; panel.orderFrontRegardless() }
     }
 
     private func hide() { if panel.isVisible { panel.orderOut(nil) } }
+
+    // MARK: What lies under the sprites
+
+    private enum Look { case wallpaper(CGImage), glass, black }
+
+    /// Paints the chosen background. Wallpaper: the wallpaper's own pixels under the strip, full bar height
+    /// and square, so it reads as part of the bar; sprites take the menu bar's own appearance, like the right
+    /// side. A full-screen space keeps the black pill, because macOS draws the bar black there. Wallpaper
+    /// with nothing readable falls back to glass. Spec: `docs/left-strip.md` § Look.
+    private func applyBackground(frame: NSRect, screen: NSScreen, barHeight: CGFloat) {
+        let fullScreen = barWindowHeight != nil
+        var look: Look
+        switch SpritePlacement.shared.background {
+        case .black: look = .black
+        case .glass: look = fullScreen ? .black : .glass
+        case .wallpaper:
+            look = .glass
+            if fullScreen { look = .black; break }
+            wallpaper.request(screen: screen, barHeight: barHeight)
+            if let band = wallpaper.band, band.display == screen.displayID, let slice = slice(of: band, frame: frame, screen: screen) {
+                look = .wallpaper(slice)
+            }
+        }
+        let inset: CGFloat = barHeight > 30 ? 4 : 2
+        let capsule = NSRect(x: 0, y: inset, width: frame.width, height: frame.height - inset * 2)
+        switch look {
+        case .wallpaper(let slice):
+            pill.frame = NSRect(origin: .zero, size: frame.size)
+            pill.layer?.cornerRadius = 0
+            pill.layer?.backgroundColor = nil
+            if shownSlice !== slice { pill.layer?.contents = slice; shownSlice = slice }
+            pill.layer?.contentsGravity = .resize
+            pill.layer?.masksToBounds = false
+            glass.isHidden = true
+            // A few points of fade at each end hide any seam where the picture meets the bar; the app's
+            // menu titles sit well inside their frames, so no text shows through it.
+            let edge = NSNumber(value: Double(min(0.2, 3 / max(frame.width, 1))))
+            fade.frame = pill.bounds
+            fade.colors = [NSColor.clear.cgColor, NSColor.black.cgColor, NSColor.black.cgColor, NSColor.clear.cgColor]
+            fade.locations = [0, edge, NSNumber(value: 1 - edge.doubleValue), 1]
+            if pill.layer?.mask !== fade { pill.layer?.mask = fade }
+            let bar = NSApp.windows.first { $0.className == "NSStatusBarWindow" }?.effectiveAppearance
+            let appearance = NSAppearance(named: bar?.bestMatch(from: [.aqua, .darkAqua]) ?? .darkAqua)
+            if panel.appearance?.name != appearance?.name { panel.appearance = appearance }
+        case .glass, .black:
+            sliceKey = nil
+            pill.frame = capsule
+            pill.layer?.cornerRadius = capsule.height / 2
+            pill.layer?.contents = nil; shownSlice = nil
+            pill.layer?.mask = nil
+            pill.layer?.masksToBounds = true
+            if panel.appearance?.name != .darkAqua { panel.appearance = NSAppearance(named: .darkAqua) }
+            if case .glass = look {
+                pill.layer?.backgroundColor = nil
+                glass.isHidden = false
+                glass.frame = pill.bounds
+                glass.maskImage = Self.capsuleMask(height: capsule.height)
+            } else {
+                pill.layer?.backgroundColor = NSColor.black.cgColor
+                glass.isHidden = true
+            }
+        }
+    }
+
+    private var cutSlice: CGImage?
+    private var shownSlice: CGImage?
+    /// The part of the screen-wide band under the strip, in the band's pixels. Cropping shares the band's
+    /// memory; it is redone only when the strip moves or a new band arrives.
+    private func slice(of band: WallpaperBand.Band, frame: NSRect, screen: NSScreen) -> CGImage? {
+        let key = "\(ObjectIdentifier(band.image))-\(frame)"
+        if key == sliceKey, let cutSlice { return cutSlice }
+        let rect = CGRect(x: (frame.minX - screen.frame.minX) * band.scale, y: 0, width: frame.width * band.scale, height: CGFloat(band.image.height)).integral
+        cutSlice = band.image.cropping(to: rect)
+        sliceKey = key
+        return cutSlice
+    }
+
+    private static func capsuleMask(height: CGFloat) -> NSImage {
+        let radius = height / 2
+        let image = NSImage(size: NSSize(width: height + 1, height: height), flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+            return true
+        }
+        image.capInsets = NSEdgeInsets(top: 0, left: radius, bottom: 0, right: radius)
+        image.resizingMode = .stretch
+        return image
+    }
 
     /// Each sprite in its slot, in `buttons` order; a sprite being dragged stays under the pointer.
     private func placeButtons(animated: Bool) {

@@ -251,7 +251,7 @@ private struct StudioHeader: View {
             Toggle("In menu bar", isOn: model.binding(\.showInMenuBar)).toggleStyle(.switch).controlSize(.small)
                 .accessibilityIdentifier("sprite-menu-visible")
             // Where it sits applies at once and is not part of undo: it is this Mac's layout, kept apart from the design.
-            Picker("Side", selection: Binding(get: { placement.isLeft(model.id) }, set: { placement.setLeft(model.id, $0) })) {
+            Picker("Side", selection: Binding(get: { placement.showsLeft(model.id) }, set: { placement.setLeft(model.id, $0) })) {
                 Text("Left").tag(true)
                 Text("Right").tag(false)
             }

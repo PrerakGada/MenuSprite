@@ -35,10 +35,15 @@ struct MonitoringView: View {
                         Picker("Show", selection: $pane) {
                             Text("Gallery").tag("gallery")
                             Text("Readings").tag("readings")
+                            Text("Left strip").tag("strip")
                         }
-                        .pickerStyle(.segmented).labelsHidden().frame(width: 220)
+                        .pickerStyle(.segmented).labelsHidden().frame(width: 320)
                         .padding(.top, 12).accessibilityIdentifier("sprites-pane")
-                        if pane == "readings" { readingLibrary } else { SpriteGallery(store: store) { open($0) } }
+                        switch pane {
+                        case "readings": readingLibrary
+                        case "strip": LeftStripPage(store: store)
+                        default: SpriteGallery(store: store) { open($0) }
+                        }
                     }.frame(minWidth: 520, maxWidth: .infinity)
                 }
             }

@@ -48,8 +48,8 @@ final class SpriteMenuBar {
     func update() {
         let visible = store.sprites.filter(\.showInMenuBar)
         let ids = visible.map(\.id)
-        let left = ids.filter(placement.isLeft)
-        let right = ids.filter { !placement.isLeft($0) }
+        let left = ids.filter(placement.showsLeft)
+        let right = ids.filter { !placement.showsLeft($0) }
         if left != leftOrder, Set(left) == Set(leftOrder), right == order.filter({ !leftOrder.contains($0) }) {
             // Only the strip's order changed (a sprite was dragged): re-arrange it, leave the right side be.
             strip?.arrange(left.compactMap { id in items[id].map { (id, $0.button) } })
@@ -66,7 +66,7 @@ final class SpriteMenuBar {
             // Status items grow leftward from the main icon; reverse creation preserves
             // the user's left-to-right configuration order within this app's items.
             for config in visible.reversed() {
-                items[config.id] = SpriteMenuItem(config: config, strip: placement.isLeft(config.id) ? strip : nil,
+                items[config.id] = SpriteMenuItem(config: config, strip: placement.showsLeft(config.id) ? strip : nil,
                                                   store: store, power: power, showPower: showPower, openEditor: openEditor,
                                                   openAccounts: { [weak self] anchor, window in self?.openAccounts?(anchor, window) })
             }

@@ -38,13 +38,20 @@ final class SpriteContextMenu: NSObject, NSMenuDelegate {
         }
         add(menu, "Configure sprite…", #selector(configureSprite))
         add(menu, config.enabled ? "Pause readings" : "Resume readings", #selector(togglePaused))
-        add(menu, SpritePlacement.shared.isLeft(config.id) ? "Move to right side" : "Move to left side", #selector(togglePlacement))
-        if SpritePlacement.shared.isLeft(config.id) {
+        add(menu, SpritePlacement.shared.showsLeft(config.id) ? "Move to right side" : "Move to left side", #selector(togglePlacement))
+        if SpritePlacement.shared.showsLeft(config.id) {
             let choices = NSMenu()
             for reveal in SpritePlacement.Reveal.allCases {
                 let item = NSMenuItem(title: reveal.title, action: #selector(chooseReveal(_:)), keyEquivalent: "")
                 item.target = self; item.representedObject = reveal.rawValue
                 item.state = SpritePlacement.shared.reveal == reveal ? .on : .off
+                choices.addItem(item)
+            }
+            choices.addItem(.separator())
+            for background in SpritePlacement.Background.allCases {
+                let item = NSMenuItem(title: background.title, action: #selector(chooseBackground(_:)), keyEquivalent: "")
+                item.target = self; item.representedObject = background.rawValue
+                item.state = SpritePlacement.shared.background == background ? .on : .off
                 choices.addItem(item)
             }
             let holder = NSMenuItem(title: "Left strip", action: nil, keyEquivalent: "")
@@ -267,9 +274,13 @@ final class SpriteContextMenu: NSObject, NSMenuDelegate {
         guard let raw = sender.representedObject as? String, let reveal = SpritePlacement.Reveal(rawValue: raw) else { return }
         SpritePlacement.shared.reveal = reveal
     }
+    @objc private func chooseBackground(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let background = SpritePlacement.Background(rawValue: raw) else { return }
+        SpritePlacement.shared.background = background
+    }
     /// Deferred: moving rebuilds the sprite's item, and this runs while its menu is still unwinding.
     @objc private func togglePlacement() {
         let id = config.id
-        DispatchQueue.main.async { SpritePlacement.shared.setLeft(id, !SpritePlacement.shared.isLeft(id)) }
+        DispatchQueue.main.async { SpritePlacement.shared.setLeft(id, !SpritePlacement.shared.showsLeft(id)) }
     }
 }

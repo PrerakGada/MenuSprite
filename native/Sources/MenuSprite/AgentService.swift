@@ -28,7 +28,7 @@ struct AgentHost {
     /// The running app: sides from the left strip's placement, boards from the menu bar.
     static func app(power: PowerStore, toggleBoard: @escaping (UUID) -> NSView?) -> AgentHost {
         AgentHost(name: "MenuSprite", power: power, spritesRoot: SpriteFolders.root,
-                  side: { SpritePlacement.shared.isLeft($0) ? .left : .right },
+                  side: { SpritePlacement.shared.showsLeft($0) ? .left : .right },
                   setSide: { SpritePlacement.shared.setLeft($0, $1 == .left) },
                   toggleBoard: toggleBoard,
                   discard: { url in

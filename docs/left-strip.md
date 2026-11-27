@@ -7,6 +7,13 @@ over those menus, so the right side keeps its room for everything else.
 
 ## Behaviour
 
+- **On or off, and where to set it up** (27 Nov 2026, Prerak: put it somewhere people can configure it). The
+  Sprites window has a **Left strip** page (third segment beside Gallery and Readings): *Use the left strip*
+  (`MenuSprite.LeftStripEnabled`, on by default), what lies under the sprites with the Screen Recording status
+  and its *Allow Screen Recording…* button, what pointing at it does, and a Left | Right switch per sprite. Off
+  puts the strip's sprites back on the right without forgetting them (`SpritePlacement.showsLeft` is placement
+  and switch together); placing a sprite on the left turns the strip on. The hub's Sprites card holds the same
+  controls in short form, with *Left strip settings…* to the page. `LeftStripSettingsView.swift`.
 - **Placement is per sprite and nothing moves by default.** Right-click a sprite → *Move to left
   side* / *Move to right side*, or the **Left | Right** switch in the sprite studio's header (next to
   *In menu bar*; disabled while the sprite is hidden; applies at once and is not part of undo). Stored as a list of sprite IDs in the `MenuSprite.LeftStripSprites`
@@ -15,8 +22,39 @@ over those menus, so the right side keeps its room for everything else.
   across the app's last menu, growing further if the sprites need more room, and never past the notch
   (`NSScreen.auxiliaryTopLeftArea`) or, on a display without one, the leftmost status item. Sprites
   that do not fit are clipped at the right. Pure rule: `LeftStripLayout` in `SystemMonitoring`, tested.
-- **Look.** A black pill like the Island, with a dark appearance, so sprites designed for a dark bar
-  (white numbers) stay readable whatever the wallpaper.
+- **Look — a choice, `MenuSprite.LeftStripBackground`** (hub → Sprites → *Left strip* → *Under the sprites*, or a
+  strip sprite's right-click → *Left strip*, or the Sprites window's Left strip page). Changed 27 Nov 2026: friends found the black pill loud on light
+  wallpapers, a separate block across the bar.
+  - **Wallpaper** (default). macOS 26+ draws the menu bar without a background, so the strip paints the
+    wallpaper's own pixels under the sprites, full bar height and square, and reads as part of the bar. Sprites
+    take the menu bar's appearance, like the right side. `WallpaperBand` gets the picture from:
+    1. **The screen**, only if MenuSprite already has Screen Recording (never asked for on its own; the
+       *Allow Screen Recording…* button on the page and the hub card asks; a second press opens the settings pane). The bar's rows of the display are captured without the window
+       server's `Menubar` window and MenuSprite's own windows. On macOS 27 every app's menu titles and the status
+       items are drawn by that `Menubar` window (measured 27 Nov: leaving the front app out removed nothing;
+       leaving `Menubar` out removed all text; the window's owner is the window server process, so match it by
+       title and main-menu level, and capture nothing if it is not found). A second shot with `Menubar` in gives how much darker each pixel
+       column really is, and that shading is laid back on (`WallpaperPlacement.columnShading`), in case it lives
+       in that window; on macOS 27.2 it is not (it is the `underbelly` window, kept in), and the bare shot matched
+       the screen within 2/255. Seen on screen 27 Nov ~13:05. About 0.1–0.4 s, 0.9 MB kept. Exact for Aerials, shuffles, dynamic and third-party wallpapers.
+    2. **The picture file** otherwise (`NSWorkspace.desktopImageURL` + `desktopImageOptions`): decoded once at
+       the size needed, placed as the desktop places it (Fill/Fit/Stretch/Centre, `WallpaperPlacement.rect`), the
+       right picture of a dynamic HEIC (`h24` schedule, else its light/dark pair), and the bar's shading imitated.
+       Not for Aerials (no still file) or a file that no longer exists.
+    3. Neither → glass.
+    **macOS darkens light wallpaper behind the menu bar** (measured 27 Nov, macOS 27.2.1, comparing the screen
+    with the bare wallpaper): every channel drops by about ¾ of how far the pixel's luma is above 110/255; dark
+    areas are untouched (192,168,161 → 145,121,114; 49,83,125 unchanged). Raw wallpaper would show as a lighter box.
+    The band is refreshed on unlock (+1.5 s and +5 s, as Aerials settle), wake, space change (+0.8 s), screen
+    change, app switches (at most every 15 s) and every two minutes. Changed 27 Nov from ten minutes: a band
+    captured while the screen was briefly dimmed (relaunch after the Screen Recording grant) left a dark box. A 3 pt fade at each end hides any seam.
+  - **Glass**: a dark frosted pill (`.hudWindow` behind-window material), tinted by whatever is under it.
+  - **Black pill**: the old look.
+  In a **full-screen space** the strip stays a black pill whatever the choice, because macOS draws the bar black
+  there (seen 27 Nov; the screen is not captured there). **Legibility trade-off:** sprites designed for a black
+  bar (small coloured labels) lose contrast on a light wallpaper, exactly as they do on the right side.
+  Off-screen check: `MenuSprite --wallpaper-band-render <dir> [picture …]` writes the file band (light and dark)
+  for the current and any given pictures, and the screen band when the launching process may read the screen.
 - **Pointing at the strip — a choice, `MenuSprite.LeftStripReveal`** (hub → Sprites → *Left strip*, or a strip
   sprite's right-click → *Left strip*):
   - **Sprites first · rest on the strip for the app's menus** (default, Prerak 29 Sep). Sprites take clicks,
