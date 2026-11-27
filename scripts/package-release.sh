@@ -13,14 +13,21 @@ mkdir -p "$release_root"
 if [[ "$(/usr/bin/lipo -archs "$app_path/Contents/MacOS/MenuSprite")" != 'arm64' ]]; then
     echo 'Release architecture is not the declared arm64 target.' >&2; exit 1
 fi
-if [[ -z "${MENUSPRITE_NOTARY_PROFILE:-}" ]]; then
+# Apple's notary service: the team's App Store Connect API key when MENUSPRITE_NOTARY_KEY (path to the .p8),
+# MENUSPRITE_NOTARY_KEY_ID and MENUSPRITE_NOTARY_ISSUER are set, else the Keychain profile.
+if [[ -n "${MENUSPRITE_NOTARY_KEY:-}" ]]; then
+    notary_auth=(--key "$MENUSPRITE_NOTARY_KEY" --key-id "${MENUSPRITE_NOTARY_KEY_ID:?}" --issuer "${MENUSPRITE_NOTARY_ISSUER:?}")
+else
+    notary_auth=(--keychain-profile "${MENUSPRITE_NOTARY_PROFILE:-}")
+fi
+if [[ -z "${MENUSPRITE_NOTARY_PROFILE:-}" && -z "${MENUSPRITE_NOTARY_KEY:-}" ]]; then
     /usr/bin/ditto -c -k --keepParent "$app_path" "$release_root/MenuSprite-notarization-input.zip"
     echo "Signed preview prepared at $app_path"
-    echo 'Not published. Set MENUSPRITE_NOTARY_PROFILE and rerun to notarize and package.'
+    echo 'Not published. Set MENUSPRITE_NOTARY_PROFILE (or MENUSPRITE_NOTARY_KEY, _KEY_ID, _ISSUER) and rerun to notarize and package.'
     exit 0
 fi
 /usr/bin/ditto -c -k --keepParent "$app_path" "$release_root/MenuSprite-notarization-input.zip"
-xcrun notarytool submit "$release_root/MenuSprite-notarization-input.zip" --keychain-profile "$MENUSPRITE_NOTARY_PROFILE" --wait --timeout 20m --output-format json > "$release_root/notarization.json"
+xcrun notarytool submit "$release_root/MenuSprite-notarization-input.zip" "${notary_auth[@]}" --wait --timeout 20m --output-format json > "$release_root/notarization.json"
 python3 - "$release_root/notarization.json" <<'PY'
 import json, sys
 result=json.load(open(sys.argv[1]))
