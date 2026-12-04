@@ -56,10 +56,17 @@ struct ClipboardOptionsView: View {
                 }
         }
         .onAppear {
-            guard !model.isPreview else { return }
-            model.accessibilityTrusted = AXIsProcessTrusted()
-            model.refreshAccess()
+            refreshStatus()
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshStatus()
+        }
+    }
+
+    private func refreshStatus() {
+        guard !model.isPreview else { return }
+        model.accessibilityTrusted = AXIsProcessTrusted()
+        model.refreshAccess()
     }
 
     private func labelled(_ title: String, _ caption: String) -> some View {

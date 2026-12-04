@@ -1,5 +1,6 @@
 import AIAccounts
 import AppKit
+import AppUpdates
 import SwiftUI
 import SystemMonitoring
 
@@ -87,17 +88,21 @@ final class HubPanelController: NSObject, NSWindowDelegate {
     private let monitoring: MonitoringStore
     private let power: PowerStore
     private let accounts: AccountsStore
+    private let updates: AppUpdatesModel
     private let actions: HubActions
     private var panel: HubPanel?
     private weak var anchorWindow: NSWindow?
-    private var eventMonitors: [Any] = []
-    private var observers: [NSObjectProtocol] = []
+    private var anchorRect: NSRect?
+    private var dismissal: BoardDismissal?
     private let model: HubModel
 
-    init(monitoring: MonitoringStore, power: PowerStore, accounts: AccountsStore, actions: HubActions) {
+    init(monitoring: MonitoringStore, power: PowerStore, accounts: AccountsStore,
+         updates: AppUpdatesModel = AppUpdatesModel(updater: DisabledAppUpdater.shared),
+         actions: HubActions) {
         self.monitoring = monitoring
         self.power = power
         self.accounts = accounts
+        self.updates = updates
         self.actions = actions
         model = HubModel(monitoring: monitoring, accounts: accounts)
         super.init()
@@ -119,13 +124,14 @@ final class HubPanelController: NSObject, NSWindowDelegate {
         if let tab { model.select(tab) }
         if let panel { panel.makeKeyAndOrderFront(nil); return }
         self.anchorWindow = anchorWindow
+        self.anchorRect = anchor
         let screen = anchorWindow?.screen ?? NSScreen.main
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1000, height: 900)
-        let anchor = anchor ?? NSRect(x: visible.maxX - 20, y: visible.maxY + 6, width: 1, height: 1)
+        let resolvedAnchor = anchor ?? NSRect(x: visible.maxX - 20, y: visible.maxY + 6, width: 1, height: 1)
         let width = model.tab.preferredWidth
         let height = height(for: model.tab, on: visible)
-        let origin = NSPoint(x: min(max(anchor.midX - width / 2, visible.minX + 8), visible.maxX - width - 8),
-                             y: max(visible.minY + 8, anchor.minY - height - 6))
+        let origin = NSPoint(x: min(max(resolvedAnchor.midX - width / 2, visible.minX + 8), visible.maxX - width - 8),
+                             y: max(visible.minY + 8, resolvedAnchor.minY - height - 6))
         let panel = HubPanel(contentRect: NSRect(origin: origin, size: NSSize(width: width, height: height)),
                              styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.title = "MenuSprite"
@@ -141,7 +147,7 @@ final class HubPanelController: NSObject, NSWindowDelegate {
         panel.reload = { [weak self] in self?.model.refresh() }
         panel.delegate = self
         let hosting = NSHostingController(rootView: HubView(model: model, monitoring: monitoring, power: power,
-                                                            accounts: accounts, actions: actions,
+                                                            accounts: accounts, updates: updates, actions: actions,
                                                             close: { [weak self] in self?.close() }))
         hosting.sizingOptions = []
         panel.contentViewController = hosting
@@ -153,7 +159,11 @@ final class HubPanelController: NSObject, NSWindowDelegate {
         installDismissal()
     }
 
-    func close() { panel?.close() }
+    func close() {
+        dismissal?.stop()
+        dismissal = nil
+        panel?.close()
+    }
 
     private func height(for tab: HubTab, on visible: NSRect) -> CGFloat {
         max(300, min(tab.preferredHeight, visible.height - 20))
@@ -176,10 +186,8 @@ final class HubPanelController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         guard notification.object as? NSWindow === panel else { return }
-        for monitor in eventMonitors { NSEvent.removeMonitor(monitor) }
-        eventMonitors = []
-        for observer in observers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
-        observers = []
+        dismissal?.stop()
+        dismissal = nil
         model.tabChanged = nil
         model.closed()
         panel?.contentViewController = nil
@@ -187,40 +195,25 @@ final class HubPanelController: NSObject, NSWindowDelegate {
         panel?.dismiss = nil
         panel?.reload = nil
         panel = nil
+        anchorRect = nil
     }
 
-    /// Same dismissal contract as the sprite boards: outside clicks, app switches, sleep and Space
-    /// changes close it. Clicks on the brand status item are left to its own toggle.
+    /// Same dismissal contract as the sprite boards: outside clicks, Escape, key/active loss,
+    /// app switches, sleep and Space changes close it. Clicks on the brand status item are left
+    /// to its own toggle (or right-click Keep Awake when configured).
     private func installDismissal() {
-        if let global = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown], handler: { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, !PanelInteraction.holdsBoards, !PanelAnchor.pointerIsOver(self.anchorWindow) else { return }
-                self.close()
-            }
-        }) { eventMonitors.append(global) }
-        if let local = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown], handler: { [weak self] event in
-            MainActor.assumeIsolated {
-                guard !PanelInteraction.holdsBoards else { return }
-                if let self, event.window !== self.panel, event.window !== self.anchorWindow,
-                   !PanelAnchor.pointerIsOver(self.anchorWindow) { self.close() }
-            }
-            return event
-        }) { eventMonitors.append(local) }
-        let workspace = NSWorkspace.shared.notificationCenter
-        for name in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.willSleepNotification,
-                     NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.activeSpaceDidChangeNotification] {
-            observers.append(workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
-                let activatedPID = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
-                MainActor.assumeIsolated {
-                    guard !PanelInteraction.holdsBoards else { return }
-                    if let activatedPID {
-                        if activatedPID == ProcessInfo.processInfo.processIdentifier { return }
-                        if NSWorkspace.shared.frontmostApplication?.processIdentifier != activatedPID { return }
-                    }
-                    self?.close()
-                }
-            })
-        }
+        dismissal?.stop()
+        let watcher = BoardDismissal(
+            window: { [weak self] in self?.panel },
+            pointerIsOverAnchor: { [weak self] in
+                guard let self else { return false }
+                return PanelAnchor.pointerIsOver(anchorRect: self.anchorRect, in: self.anchorWindow)
+            },
+            allowSecondaryAnchorToggle: power.rightClick == .hub,
+            onDismiss: { [weak self] in self?.close() }
+        )
+        watcher.start()
+        dismissal = watcher
     }
 }
 

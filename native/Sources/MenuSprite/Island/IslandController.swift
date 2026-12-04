@@ -59,6 +59,7 @@ final class IslandController: NSObject {
     private var cancellables: Set<AnyCancellable> = []
     private var workspaceObservers: [NSObjectProtocol] = []
     private var centerObservers: [NSObjectProtocol] = []
+    private var panelObservers: [NSObjectProtocol] = []
     private var distributedObservers: [NSObjectProtocol] = []
     private var outsideMonitors: [Any] = []
     private var edgeMonitors: [Any] = []
@@ -168,10 +169,16 @@ final class IslandController: NSObject {
     }
 
     func close() {
-        guard isOpen || peeking else { return }
+        let hadExpandedNotice = presentation.noticeExpanded
+        guard isOpen || peeking || chooserVisible || hadExpandedNotice else { return }
         closeTask?.cancel()
         hoverTask?.cancel()
         peeking = false
+        chooserVisible = false
+        if hadExpandedNotice {
+            presentation.noticeExpanded = false
+            environment.notices.dismiss()
+        }
         environment.isPinned = false
         openedByHover = false
         // Closing under a still pointer must not immediately re-open it by hover.
@@ -180,6 +187,7 @@ final class IslandController: NSObject {
         presentation.floatingVisible = false
         panel?.allowsKey = false
         if panel?.isKeyWindow == true { panel?.resignKey() }
+        environment.isKey = false
         removeOutsideMonitors()
         if panel != nil { installEdgeMonitors() }
         refresh(animated: true)
@@ -360,6 +368,14 @@ final class IslandController: NSObject {
         panel.contentView = host
         panel.scrollHandler = { [weak self] event in self?.scroll(event) ?? false }
         panel.keyHandler = { [weak self] event in self?.key(event) ?? false }
+        panel.cancelHandler = { [weak self] in self?.handleEscape() }
+        let center = NotificationCenter.default
+        panelObservers.append(center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: panel, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.environment.isKey = true }
+        })
+        panelObservers.append(center.addObserver(forName: NSWindow.didResignKeyNotification, object: panel, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.environment.isKey = false }
+        })
         self.stage = stage
         self.host = host
         self.panel = panel
@@ -395,13 +411,16 @@ final class IslandController: NSObject {
         removeHiddenMonitors()
         for monitor in dragMonitors { NSEvent.removeMonitor(monitor) }
         dragMonitors = []
-        hoverTask?.cancel(); closeTask?.cancel(); floatingTask?.cancel()
+        hoverTask?.cancel(); closeTask?.cancel(); floatingTask?.cancel(); floatingTask = nil
+        for observer in panelObservers { NotificationCenter.default.removeObserver(observer) }
+        panelObservers = []
         panel.orderOut(nil)
         overlay?.destroy()
         overlay = nil
         panel.contentView = nil
         panel.scrollHandler = nil
         panel.keyHandler = nil
+        panel.cancelHandler = nil
         self.panel = nil
         host = nil
         stage = nil
@@ -598,16 +617,21 @@ final class IslandController: NSObject {
             panel.setFrame(panel.frame.union(reserve), display: false)
             host?.positionStage()
         }
-        floatingTask?.cancel()
         if isOpen {
-            let arrival = plan.arrival
-            floatingTask = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(arrival))
-                guard !Task.isCancelled else { return }
-                self?.presentation.floatingVisible = true
-                self?.updateHitAreas()
+            if !presentation.floatingVisible, floatingTask == nil {
+                let arrival = plan.arrival
+                floatingTask = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(arrival))
+                    guard !Task.isCancelled, let self else { return }
+                    self.floatingTask = nil
+                    guard self.isOpen else { return }
+                    self.presentation.floatingVisible = true
+                    self.updateHitAreas()
+                }
             }
         } else {
+            floatingTask?.cancel()
+            floatingTask = nil
             presentation.floatingVisible = false
         }
         let open = isOpen
@@ -743,6 +767,14 @@ final class IslandController: NSObject {
         return false
     }
 
+    /// Whether the pointer lies over a clickable part of the island (its silhouette or a floating
+    /// button circle, never the transparent hover corridor between them).
+    private func isPointerOverInteractiveArea() -> Bool {
+        guard let panel, let stage else { return false }
+        let point = stage.convert(panel.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
+        return takesMouse(point)
+    }
+
     private func pointerMoved() {
         let inside = isPointerInside()
         guard inside != pointerInside else { return }
@@ -765,6 +797,7 @@ final class IslandController: NSObject {
         if !isOpen, !peeking {
             if environment.activities.live.count >= 2, !fullScreen {
                 chooserVisible = true
+                installOutsideMonitors()
                 refresh(animated: true)
                 return
             }
@@ -788,7 +821,10 @@ final class IslandController: NSObject {
             }
         }
         hoverSuppressed = false
-        if chooserVisible { chooserVisible = false }
+        if chooserVisible {
+            chooserVisible = false
+            if !isOpen, !peeking, !presentation.noticeExpanded { removeOutsideMonitors() }
+        }
         if isOpen, openedByHover, !clickedSinceOpen, !isHeld {
             closeTask = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(Self.closeDelay))
@@ -838,6 +874,7 @@ final class IslandController: NSObject {
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, let self, self.pointerInside, self.environment.notices.current?.id == id else { return }
             self.presentation.noticeExpanded = true
+            self.installOutsideMonitors()
             self.haptic()
             self.refresh(animated: true)
         }
@@ -943,13 +980,22 @@ final class IslandController: NSObject {
 
     // MARK: Keyboard and gestures
 
-    private func key(_ event: NSEvent) -> Bool {
-        guard isOpen, event.type == .keyDown else { return false }
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if event.keyCode == 53 {
+    private func handleEscape() {
+        if isOpen {
             if presentation.destination == .explore { open(.section(lastPage ?? .controls), explicit: true) } else { close() }
+        } else if peeking || chooserVisible || presentation.noticeExpanded {
+            close()
+        }
+    }
+
+    private func key(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown else { return false }
+        if event.keyCode == 53, isOpen || peeking || chooserVisible || presentation.noticeExpanded {
+            handleEscape()
             return true
         }
+        guard isOpen else { return false }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let characters = event.charactersIgnoringModifiers?.lowercased() ?? ""
         if flags == .command, characters == "k" {
             open(presentation.destination == .explore ? .section(lastPage ?? .controls) : .explore, explicit: true)
@@ -1032,7 +1078,17 @@ final class IslandController: NSObject {
         if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                if event.window === self.panel { self.clickedSinceOpen = true } else { self.outsideClick() }
+                if event.window === self.panel {
+                    self.clickedSinceOpen = true
+                    if self.isOpen, let panel = self.panel, !panel.allowsKey {
+                        self.openedByHover = false
+                        panel.allowsKey = true
+                        panel.makeKey()
+                        self.environment.isKey = panel.isKeyWindow
+                    }
+                } else {
+                    self.outsideClick()
+                }
             }
             return event
         }) { outsideMonitors.append(local) }
@@ -1044,7 +1100,7 @@ final class IslandController: NSObject {
     }
 
     private func outsideClick() {
-        guard isOpen || peeking, !isHeld, !isPointerInside() else { return }
+        guard isOpen || peeking || chooserVisible || presentation.noticeExpanded, !isHeld, !isPointerOverInteractiveArea() else { return }
         // Someone typing on the Accessibility Keyboard clicks for every key.
         if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.AccessibilityVisualsAgent" { return }
         close()
@@ -1073,7 +1129,7 @@ final class IslandController: NSObject {
     }
 
     private func edgeEvent(_ type: NSEvent.EventType, at location: NSPoint) {
-        guard let display = presentation.display, !isOpen, presentation.surface != .notice, presentation.surface != .hidden || settings.opening == .hidden else {
+        guard let display = presentation.display, !isOpen, !fullScreen, presentation.surface != .notice else {
             edgePressed = false; return
         }
         let camera = display.cutout
@@ -1092,9 +1148,11 @@ final class IslandController: NSObject {
         }
     }
 
-    /// Hidden until hover: nothing is on screen, so pointer movement is watched instead.
+    /// Hidden until hover (or a non-notched display resting hidden with "Show over the menus" off):
+    /// nothing is on screen, so pointer movement is watched instead.
     private func syncHiddenMonitors() {
-        let wanted = panel != nil && settings.opening == .hidden
+        let hiddenRest = presentation.display.map { !$0.cutout.isPhysical && !settings.coversMenus && settings.opening.usesHover } ?? false
+        let wanted = panel != nil && (settings.opening == .hidden || hiddenRest)
         if wanted, hiddenMonitors.isEmpty {
             let handler: (NSEvent) -> Void = { [weak self] _ in MainActor.assumeIsolated { self?.pointerMoved() } }
             if let global = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved, handler: handler) { hiddenMonitors.append(global) }
@@ -1234,7 +1292,7 @@ final class IslandController: NSObject {
 
     private func applicationActivated(pid: pid_t?, bundle: String?) {
         checkFullScreen()
-        guard isOpen || peeking else { return }
+        guard isOpen || peeking || chooserVisible || presentation.noticeExpanded else { return }
         if pid == ProcessInfo.processInfo.processIdentifier { return }
         if bundle == "com.apple.AccessibilityVisualsAgent" { return }
         if panel?.isKeyWindow == true { panel?.resignKey() }

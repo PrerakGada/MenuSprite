@@ -26,6 +26,7 @@ enum SpendLogScanner {
         switch provider {
         case .claude: return try scanClaude(url, calendar: calendar)
         case .codex: return try scanCodex(url, calendar: calendar)
+        case .antigravity: return ScanResult()
         }
     }
 

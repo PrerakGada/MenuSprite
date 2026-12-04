@@ -13,7 +13,7 @@ extension MetricGroup {
         case .battery: ["battery.charge", "battery.state"]
         case .system: ["system.thermal", "system.uptime"]
         case .sensors: ["sensor.PSTR", "sensor.cpuTemperature", "sensor.fanSpeed"]
-        case .ai: ["ai.claude.session", "ai.claude.weekly", "ai.codex.weekly"]
+        case .ai: ["ai.claude.session", "ai.claude.weekly", "ai.codex.weekly", "ai.antigravity.weekly"]
         case .wifi: ["wifi.state", "wifi.signal"]
         case .bluetooth: ["bluetooth.state", "bluetooth.audioBattery"]
         }
@@ -30,9 +30,10 @@ struct ReadingGroupList<Accessory: View>: View {
     @ViewBuilder let accessory: (Metric) -> Accessory
     @State private var openMore: Set<String> = []
 
-    private var searching: Bool { !search.trimmingCharacters(in: .whitespaces).isEmpty }
+    private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var searching: Bool { !query.isEmpty }
     private func matches(_ metric: Metric) -> Bool {
-        !searching || "\(metric.name) \(metric.id) \(metric.group.rawValue)".localizedStandardContains(search)
+        !searching || "\(metric.name) \(metric.id) \(metric.group.rawValue)".localizedStandardContains(query)
     }
     private func isOpen(_ group: MetricGroup) -> Bool { searching || expanded.contains(group) }
 
@@ -65,6 +66,7 @@ struct ReadingGroupList<Accessory: View>: View {
         let open = isOpen(group)
         let headline = group.headlineIDs.filter { id in store.catalog.contains { $0.id == id } }
         return Button {
+            guard !searching else { return }
             if expanded.contains(group) { expanded.remove(group) } else { expanded.insert(group) }
         } label: {
             HStack(spacing: 10) {

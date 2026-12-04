@@ -41,7 +41,7 @@ public enum BatteryPolicy {
     }
 }
 public struct PowerRequest: Codable, Sendable {
-    public enum Action: String, Codable, Sendable { case status, battery, stopBattery, startLid, stopLid, heartbeat, stopAll, chargeLimit, lowPower, fans }
+    public enum Action: String, Codable, Sendable { case status, battery, stopBattery, startLid, stopLid, clearExternalSleepDisable, heartbeat, stopAll, chargeLimit, lowPower, fans }
     public var action: Action
     public var mode: BatteryMode
     public var band: ChargeBand

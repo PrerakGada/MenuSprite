@@ -149,10 +149,19 @@ private struct ToolsQuickPanelView: View {
                     ToolsUtilityContent(utility: utility, model: model)
                 }
             } else {
-                HStack {
+                HStack(spacing: 4) {
                     Text("Tools").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
                     Spacer()
                     ToolsCustomizeButton(model: model)
+                    Button(action: close) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.7))
+                            .frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(IslandButtonStyle(cornerRadius: 8))
+                    .help("Close")
+                    .accessibilityLabel("Close")
                 }
                 .frame(height: QuickPanelMetrics.header)
                 if model.launcher.editing {

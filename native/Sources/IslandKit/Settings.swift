@@ -170,7 +170,8 @@ public struct IslandFloatingLayout: Codable, Sendable, Hashable {
         guard let position = siblings.firstIndex(of: button) else { return }
         let target = position + offset
         guard siblings.indices.contains(target) else { return }
-        move(id, to: button.side, at: offset > 0 ? target + 1 : target)
+        // `move` removes `id` before indexing the remaining siblings, so `target` already lands at the new slot.
+        move(id, to: button.side, at: target)
     }
 
     public init(from decoder: Decoder) throws {

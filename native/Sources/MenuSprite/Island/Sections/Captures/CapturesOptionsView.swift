@@ -70,6 +70,9 @@ struct CapturesOptionsView: View {
             .font(.callout)
         }
         .onAppear { service.refreshAccess() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            service.refreshAccess()
+        }
     }
 
     private func shortcutRow(_ title: String, _ binding: Binding<IslandShortcut?>, taken: Bool) -> some View {

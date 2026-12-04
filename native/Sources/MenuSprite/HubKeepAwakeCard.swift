@@ -12,6 +12,7 @@ struct HubKeepAwakeCard: View {
     @State private var shortcutTaken = false
     @State private var pointerAllowed = PointerNudge.allowed
     @State private var lidAttempted = false
+    @State private var iconRevision = 0
     /// `--keep-awake-render` draws every section open without touching the saved disclosure state.
     private let showAll: Bool
 
@@ -25,7 +26,12 @@ struct HubKeepAwakeCard: View {
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(headline).font(.system(size: 14, weight: .medium))
-                    if let detail { Text(detail).font(.system(size: 11)).foregroundStyle(.secondary) }
+                    if let detail {
+                        Text(detail)
+                            .font(.system(size: 11))
+                            .foregroundStyle(detail.hasPrefix("Paused") ? .orange : .secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Spacer(minLength: 8)
                 Toggle("", isOn: Binding(get: { power.awake }, set: { $0 ? power.startAwake() : power.stopAwake() }))
@@ -34,8 +40,8 @@ struct HubKeepAwakeCard: View {
             }
             disclosure("Options", open: $optionsOpen)
             if optionsOpen || showAll { options }
+            Divider()
             if power.helperInstalled {
-                Divider()
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Keep going with the lid closed").font(.system(size: 14, weight: .medium))
@@ -43,36 +49,84 @@ struct HubKeepAwakeCard: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 8)
-                    Toggle("", isOn: Binding(get: { power.snapshot.lidActive }, set: { on in
+                    Toggle("", isOn: Binding(get: { power.lidClosed }, set: { on in
                         lidAttempted = true
-                        on ? power.startLid() : power.stopLid()
+                        power.setLidClosed(on)
                     }))
-                    .toggleStyle(.switch).labelsHidden().disabled(power.busy || lidBlockedByOther)
+                    .toggleStyle(.switch).labelsHidden()
                     .accessibilityLabel("Keep going with the lid closed").accessibilityIdentifier("hub-keep-awake-lid")
+                }
+                if power.externalSleepDisabled {
+                    HStack(spacing: 8) {
+                        Text(power.runningSleepDisabler.map { "\($0) is running and may own this." }
+                             ?? "No other sleep utility is running — likely left behind by a deleted app.")
+                            .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 6)
+                        Button(power.lidClosed && power.awake ? "Reset & take over" : "Restore normal sleep") {
+                            power.resetExternalSleepDisable()
+                        }
+                        .controlSize(.small)
+                        .disabled(power.busy)
+                        .help("Runs pmset disablesleep 0 through MenuSprite’s power helper so macOS and MenuSprite can manage sleep normally.")
+                    }
+                    .padding(.top, 2)
+                }
+                if power.lidClosed {
+                    switchRow("sun.min", "Dim the display to zero", Binding(get: { power.dimOnLid }, set: { power.dimOnLid = $0 }))
+                        .help("Dims the display when the lid closes and brings the brightness back when it opens.")
+                        .padding(.leading, 26)
+                }
+            } else {
+                HStack(alignment: .center, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Keep going with the lid closed").font(.system(size: 14, weight: .medium)).foregroundStyle(.secondary)
+                        Text(power.externalSleepDisabled
+                             ? "System sleep is disabled outside MenuSprite. Turn on power controls to restore normal sleep."
+                             : "Needs power controls on so MenuSprite can prevent sleep with the lid shut.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(power.externalSleepDisabled ? .orange : .secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 6)
+                    if let action = power.helperActionTitle {
+                        Button(action) { power.enableHelper() }.controlSize(.small)
+                    } else {
+                        Button("Power Controls…", action: openPowerControls).controlSize(.small)
+                    }
                 }
             }
         }
-        // The lid switch depends on state only the root helper reads (who disabled sleep, if anyone).
-        .onAppear { if power.helperInstalled { power.refreshBatteryStatus() } }
+        // Keep helper state, lid status and Accessibility access fresh when returning from System Settings.
+        .onAppear {
+            power.refreshBatteryStatus()
+            pointerAllowed = PointerNudge.allowed
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            pointerAllowed = PointerNudge.allowed
+            power.refreshBatteryStatus()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: MenuBarIconChoice.changed)) { _ in
+            iconRevision += 1
+        }
     }
 
-    /// Sleep is already off, but not by MenuSprite: taking it over would let MenuSprite turn sleep
-    /// back on underneath whoever set it, so the helper refuses and the card says why.
-    private var lidBlockedByOther: Bool { power.snapshot.sleepDisabled == true && !power.snapshot.lidActive }
+    /// Sleep is already off, but not by MenuSprite: taking it over automatically would let MenuSprite
+    /// turn sleep back on underneath whoever set it, so the helper refuses and the card offers an
+    /// explicit reset when the user wants to clear a leftover setting.
+    private var lidBlockedByOther: Bool { power.externalSleepDisabled }
     private var lidStatus: (text: String, warning: Bool) {
-        if power.snapshot.lidActive {
-            let limit = power.duration > 0 ? AwakeDurations.title(power.duration) : "24 hours at most"
-            return ("Sleep fully disabled for \(limit). Mind the power and heat.", false)
+        if power.lidClosed && power.awake && power.snapshot.lidActive {
+            return ("Sleep is off while Keep awake is on, lid included. Prefer using it plugged in.", false)
         }
         if lidBlockedByOther {
-            let vorssaint = NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier?.localizedCaseInsensitiveContains("vorssaint") == true }
-            return (vorssaint
-                    ? "Already on through Vorssaint, which disabled sleep itself. Turn off its \u{201C}Keep going with the lid closed\u{201D} to let MenuSprite own it."
-                    : "System sleep is already disabled by another app or setting. Turn that off to let MenuSprite own it.", true)
+            if let other = power.runningSleepDisabler {
+                return ("\(other) may have turned system sleep off. Turn off its lid-closed setting, or reset system sleep below.", true)
+            }
+            return ("System sleep is already disabled outside MenuSprite. MenuSprite won’t take over automatically — reset it below if the other app was removed.", true)
         }
-        if lidAttempted, let notice = power.notice { return (notice, true) }
-        if power.snapshot.pluggedIn == false { return ("Needs the charger connected (and battery above 20%)", false) }
-        return ("Disables all sleep, lid included, while on power", false)
+        if power.lidClosed && power.awake, lidAttempted || !power.snapshot.lidActive, let notice = power.notice { return (notice, true) }
+        if power.lidClosed { return ("Fully disables sleep while Keep awake is on, and gives it back when it ends or MenuSprite quits. Prefer using it plugged in.", false) }
+        return ("Closing the lid will not sleep the Mac while Keep awake is on", false)
     }
 
     private var headline: String {
@@ -84,7 +138,10 @@ struct HubKeepAwakeCard: View {
     }
     private var detail: String? {
         if power.awake { return power.awakeReason.hasPrefix("Until") && !power.awakeReason.contains("·") ? nil : power.awakeReason }
-        return power.awakeReason == "MenuSprite is allowing sleep" ? nil : power.awakeReason
+        let reason = (!power.hasRules && power.awakeReason.hasSuffix(" · automation paused"))
+            ? "MenuSprite is allowing sleep"
+            : power.awakeReason
+        return reason == "MenuSprite is allowing sleep" ? nil : reason
     }
 
     @ViewBuilder private var options: some View {
@@ -135,9 +192,13 @@ struct HubKeepAwakeCard: View {
         row("keyboard", "Shortcut", note: shortcutTaken ? "Another app already uses that shortcut." : nil) {
             IslandShortcutRecorder(shortcut: Binding(get: { power.awakeShortcut }, set: {
                 power.awakeShortcut = $0; power.settingsChanged(); shortcutTaken = !power.applyAwakeShortcut()
-            })).controlSize(.small)
+            }))
+            .controlSize(.small)
+            .help("Click, then press a shortcut with ⌘, ⌥ or ⌃. Press ⌫ or × to clear.")
         }
         switchRow("display", "Allow the display to sleep", Binding(get: { !power.keepDisplay }, set: { power.keepDisplay = !$0 }))
+        switchRow("arrow.clockwise.circle", "Remember state across restarts", $power.rememberAwake)
+            .help("If Keep awake was on when MenuSprite quit or your Mac restarted, restore it automatically on launch.")
         switchRow("play.circle", "Keep awake when MenuSprite opens", $power.awakeOnLaunch)
 
         Button { automationOpen.toggle() } label: {
@@ -157,6 +218,16 @@ struct HubKeepAwakeCard: View {
             pointerAllowed = PointerNudge.allowed
             power.jiggle = on
         }), note: power.jiggle && !pointerAllowed ? "Needs Accessibility access for MenuSprite (System Settings › Privacy & Security)." : nil)
+        if power.jiggle && !pointerAllowed {
+            Button("Open Accessibility Settings…") {
+                PanelInteraction.hold(for: 3)
+                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+            .controlSize(.small)
+            .padding(.leading, 26)
+        }
         if power.jiggle {
             row(nil, "Every") {
                 Picker("", selection: Binding(get: { power.jiggleMinutes }, set: { power.jiggleMinutes = $0; power.settingsChanged() })) {
@@ -168,16 +239,25 @@ struct HubKeepAwakeCard: View {
 
     @ViewBuilder private var automation: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if power.automationPaused && power.hasRules {
+            if power.hasRules {
                 HStack {
-                    Text("Rules are paused until you resume them.").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text(power.automationPaused ? "Rules are paused until you resume them." : "Automatic rules are active.")
+                        .font(.system(size: 11)).foregroundStyle(power.automationPaused ? .orange : .secondary)
                     Spacer()
-                    Button("Resume") { power.resumeRules() }.controlSize(.small)
+                    Button(power.automationPaused ? "Resume" : "Pause") {
+                        if power.automationPaused { power.resumeRules() } else { power.pauseRules() }
+                    }.controlSize(.small)
                 }
             }
             Text("Turn on by itself when").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-            switchRow(nil, "Power is connected", $power.autoAC)
-            switchRow(nil, "An external display is connected", $power.autoDisplay)
+            switchRow(nil, "Power is connected", Binding(get: { power.autoAC }, set: { on in
+                power.autoAC = on
+                if on && power.automationPaused { power.resumeRules() }
+            }))
+            switchRow(nil, "An external display is connected", Binding(get: { power.autoDisplay }, set: { on in
+                power.autoDisplay = on
+                if on && power.automationPaused { power.resumeRules() }
+            }))
             HStack {
                 Text(power.appRules.isEmpty ? "No app rules" : "While \(power.appRules.values.sorted().joined(separator: ", ")) runs")
                     .font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2)
@@ -201,6 +281,7 @@ struct HubKeepAwakeCard: View {
     }
 
     private func iconPreview(_ icon: AwakeIcon) -> some View {
+        _ = iconRevision
         let color = power.awakeTint.color.map { Color(nsColor: $0) } ?? .primary
         return Group {
             if let art = AwakeIconArt.image(icon: icon, tint: .none, size: NSSize(width: 28, height: 18)) {

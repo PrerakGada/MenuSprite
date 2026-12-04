@@ -1,4 +1,6 @@
 import AppKit
+import AppUpdates
+import SwiftUI
 
 /// The pages of MenuSprite's one window. Every full page the menu bar reaches opens here, on its tab.
 enum AppPage: String, CaseIterable {
@@ -58,13 +60,19 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate {
 
     private static let autosaveName = "MenuSpriteWindow"
     private let pages: Pages
+    private let updates: AppUpdatesModel
     private(set) var window: NSWindow?
+    private var pageContainer: NSView?
+    private var currentPageView: NSView?
     /// The chosen page; it survives the window closing, so reopening lands where it was left.
     private(set) var page: AppPage = .sprites
     /// The page whose view is in the window, nil while the window is closed.
     private(set) var showing: AppPage?
 
-    init(pages: Pages) { self.pages = pages }
+    init(pages: Pages, updates: AppUpdatesModel = AppUpdatesModel(updater: DisabledAppUpdater.shared)) {
+        self.pages = pages
+        self.updates = updates
+    }
 
     var isVisible: Bool { window?.isVisible == true }
 
@@ -90,17 +98,35 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate {
         window.title = page.title
         guard showing != page else { return }
         if let showing {
-            window.contentView = nil
+            currentPageView?.removeFromSuperview()
+            currentPageView = nil
             pages.closed(showing)
         }
-        window.contentView = pages.make(page)
+        let nextView = pages.make(page)
+        if let container = pageContainer {
+            nextView.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(nextView)
+            NSLayoutConstraint.activate([
+                nextView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                nextView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                nextView.topAnchor.constraint(equalTo: container.topAnchor),
+                nextView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            ])
+            currentPageView = nextView
+        } else {
+            window.contentView = nextView
+            currentPageView = nextView
+        }
         showing = page
         window.makeFirstResponder(nil)
         pages.visibility(page, window.occlusionState.contains(.visible) && !window.isMiniaturized)
     }
 
     private func makeWindow() -> NSWindow {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1120, height: 810),
+        let visible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 840)
+        let width = min(1120, max(720, visible.width - 40))
+        let height = min(810, max(540, visible.height - 40))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
@@ -111,6 +137,38 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate {
         toolbar.allowsUserCustomization = false
         window.toolbar = toolbar
         window.toolbarStyle = .preference
+
+        let root = NSView()
+        let bannerHost = NSHostingView(rootView: AppWindowUpdateBanner(updates: updates))
+        bannerHost.sizingOptions = [.intrinsicContentSize]
+        bannerHost.translatesAutoresizingMaskIntoConstraints = false
+        let container = NSView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+        let footerHost = NSHostingView(rootView: AppWindowVersionFooter(updates: updates))
+        footerHost.sizingOptions = [.intrinsicContentSize]
+        footerHost.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(bannerHost)
+        root.addSubview(container)
+        root.addSubview(footerHost)
+        NSLayoutConstraint.activate([
+            bannerHost.topAnchor.constraint(equalTo: root.topAnchor),
+            bannerHost.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            bannerHost.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            container.topAnchor.constraint(equalTo: bannerHost.bottomAnchor),
+            container.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            container.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            footerHost.topAnchor.constraint(equalTo: container.bottomAnchor),
+            footerHost.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            footerHost.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            footerHost.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+        ])
+        bannerHost.setContentHuggingPriority(.required, for: .vertical)
+        bannerHost.setContentCompressionResistancePriority(.required, for: .vertical)
+        footerHost.setContentHuggingPriority(.required, for: .vertical)
+        footerHost.setContentCompressionResistancePriority(.required, for: .vertical)
+        window.contentView = root
+        pageContainer = container
+
         if !window.setFrameUsingName(Self.autosaveName) { window.center() }
         window.setFrameAutosaveName(Self.autosaveName)
         self.window = window
@@ -126,6 +184,9 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate {
 
     func windowWillClose(_ notification: Notification) {
         guard let window, notification.object as? NSWindow === window else { return }
+        currentPageView?.removeFromSuperview()
+        currentPageView = nil
+        pageContainer = nil
         window.contentView = nil
         if let showing { pages.closed(showing) }
         showing = nil

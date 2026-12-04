@@ -23,7 +23,7 @@ if ! security find-identity -v -p codesigning | /usr/bin/grep -Fq "$signing_iden
     exit 1
 fi
 
-swift_args=(--package-path "$native_root" -c release)
+swift_args=(--package-path "$native_root" -c release -j 4)
 product_args=()
 if $public_preview; then
     swift_args+=(--scratch-path "$build_root/swift" --arch arm64 -Xswiftc -DMENUSPRITE_PUBLIC_PREVIEW)
@@ -34,6 +34,7 @@ fi
 # The power helper once lived in Resources beside Terminal install scripts; it now ships as a
 # launchd daemon the app registers through SMAppService (docs/power-controls.md).
 rm -f "$app_path/Contents/Resources/MenuSpritePowerHelper" "$app_path/Contents/Resources/"*power-helper.sh
+swift package --package-path "$native_root" resolve
 swift build "${swift_args[@]}" ${product_args[@]+"${product_args[@]}"}
 # The Now Playing adapter is a separate library that /usr/bin/perl loads at run time; the app never links it.
 swift build "${swift_args[@]}" --product NowPlayingBridge
@@ -52,8 +53,19 @@ cp "$native_root/Resources/LaunchDaemons/in.prerakgada.MenuSprite.PowerDaemon.pl
 cli_path="$app_path/Contents/Helpers/menusprite"
 cp "$binary_dir/MenuSpriteCLI" "$cli_path"
 cp "$binary_dir/libNowPlayingBridge.dylib" "$app_path/Contents/Frameworks/libNowPlayingBridge.dylib"
+# Sparkle (self-updates). SwiftPM places Sparkle.framework beside the binary and links via @rpath;
+# inside the bundle it lives in Contents/Frameworks/ and XPCServices are stripped (MenuSprite is not sandboxed).
+[[ -d "$binary_dir/Sparkle.framework" ]] || { echo "error: Sparkle.framework is not in $binary_dir." >&2; exit 1; }
+sparkle_path="$app_path/Contents/Frameworks/Sparkle.framework"
+rm -rf "$sparkle_path"
+ditto "$binary_dir/Sparkle.framework" "$sparkle_path"
+rm -rf "$sparkle_path/Versions/B/XPCServices" "$sparkle_path/XPCServices"
+if ! otool -l "$app_path/Contents/MacOS/MenuSprite" | /usr/bin/grep -q "@executable_path/../Frameworks"; then
+    install_name_tool -add_rpath "@executable_path/../Frameworks" "$app_path/Contents/MacOS/MenuSprite"
+fi
 cp "$native_root/Resources/Info.plist" "$app_path/Contents/Info.plist"
 cp "$repo_root/LICENSE" "$app_path/Contents/Resources/LICENSE.txt"
+[[ -f "$repo_root/THIRD_PARTY_NOTICES.md" ]] && cp "$repo_root/THIRD_PARTY_NOTICES.md" "$app_path/Contents/Resources/THIRD_PARTY_NOTICES.md"
 if $public_preview; then
     python3 - "$repo_root/distribution/version.json" "$app_path/Contents/Info.plist" <<'PY'
 import json, plistlib, sys
@@ -81,19 +93,25 @@ rm -rf "$app_path/Contents/Resources/ProviderMarks"
 cp -R "$native_root/Resources/ProviderMarks" "$app_path/Contents/Resources/ProviderMarks"
 bridge_path="$app_path/Contents/Frameworks/libNowPlayingBridge.dylib"
 if $public_preview; then
+    codesign --force --options runtime --timestamp --sign "$signing_identity" "$sparkle_path/Versions/B/Autoupdate"
+    codesign --force --options runtime --timestamp --sign "$signing_identity" "$sparkle_path/Versions/B/Updater.app"
+    codesign --force --options runtime --timestamp --sign "$signing_identity" "$sparkle_path"
     codesign --force --options runtime --timestamp --identifier in.prerakgada.MenuSprite.now-playing --sign "$signing_identity" "$bridge_path"
     codesign --force --options runtime --timestamp --identifier in.prerakgada.MenuSprite.cli --sign "$signing_identity" "$cli_path"
     codesign --force --options runtime --timestamp --identifier in.prerakgada.MenuSprite.PowerHelper --sign "$signing_identity" "$helper_path"
     codesign --force --options runtime --timestamp --sign "$signing_identity" \
         --entitlements "$native_root/Resources/MenuSprite.entitlements" "$app_path"
 else
+    codesign --force --options runtime --timestamp=none --sign "$signing_identity" "$sparkle_path/Versions/B/Autoupdate"
+    codesign --force --options runtime --timestamp=none --sign "$signing_identity" "$sparkle_path/Versions/B/Updater.app"
+    codesign --force --options runtime --timestamp=none --sign "$signing_identity" "$sparkle_path"
     codesign --force --options runtime --timestamp=none --identifier in.prerakgada.MenuSprite.PowerHelper --sign "$signing_identity" "$helper_path"
     codesign --force --options runtime --timestamp=none --identifier in.prerakgada.MenuSprite.now-playing --sign "$signing_identity" "$bridge_path"
     codesign --force --options runtime --timestamp=none --identifier in.prerakgada.MenuSprite.cli --sign "$signing_identity" "$cli_path"
     codesign --force --options runtime --timestamp=none --sign "$signing_identity" \
         --entitlements "$native_root/Resources/MenuSprite.entitlements" "$app_path"
 fi
-codesign --verify --strict --verbose=2 "$app_path"
+codesign --verify --strict --deep --verbose=2 "$app_path"
 plutil -lint "$app_path/Contents/Info.plist"
 echo "Built $app_path"
 

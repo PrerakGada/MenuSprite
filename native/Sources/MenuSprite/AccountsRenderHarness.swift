@@ -47,7 +47,8 @@ enum AccountsRenderHarness {
         return AccountsOverview(config: config,
                                 live: [.claude: LiveLogin(provider: .claude, email: "me@example.com", plan: "max", tokenFingerprint: "a"),
                                        .codex: LiveLogin(provider: .codex, email: "me@example.com", plan: "pro", tokenFingerprint: "b")],
-                                savedCredentials: ["claude:work@example.com", "claude:me@example.com", "codex:me@example.com"])
+                                savedCredentials: ["claude:work@example.com", "claude:me@example.com", "codex:me@example.com"],
+                                antigravityInstalled: true)
     }
 
     private static func sampleUsage() -> [String: AccountsStore.UsageState] {
@@ -72,7 +73,15 @@ enum AccountsRenderHarness {
                                   windows: [window("weekly", "Weekly", 36, days: 2.6)],
                                   resetCredits: ResetCredits(available: 3, expiries: [now.addingTimeInterval(14 * 86_400)]),
                                   fetchedAt: now.addingTimeInterval(-95))
-        return ["claude:work@example.com": .loaded(work), "claude:me@example.com": .loaded(me), "codex:me@example.com": .loaded(codex)]
+        let antigravity = UsageSnapshot(provider: .antigravity, accountEmail: nil, plan: nil,
+                                        windows: [
+                                            UsageWindow(id: "session", label: "Gemini 5h", usedPercent: 18,
+                                                        resetsAt: now.addingTimeInterval(3.5 * 3600), windowSeconds: 18_000),
+                                            window("weekly", "Gemini 7d", 42, days: 4.5)
+                                        ],
+                                        fetchedAt: now.addingTimeInterval(-45))
+        return ["claude:work@example.com": .loaded(work), "claude:me@example.com": .loaded(me),
+                "codex:me@example.com": .loaded(codex), "antigravity:Antigravity CLI": .loaded(antigravity)]
     }
 }
 

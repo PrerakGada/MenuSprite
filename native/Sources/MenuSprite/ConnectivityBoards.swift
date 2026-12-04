@@ -228,6 +228,7 @@ struct WiFiBoard: View {
     @ObservedObject var store: MonitoringStore
     let id: UUID
     let configure: () -> Void
+    var close: (() -> Void)? = nil
     @StateObject private var monitor = ConnectivityMonitor()
     @ObservedObject private var access = ConnectivityAccess.shared
 
@@ -258,13 +259,14 @@ struct WiFiBoard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
+            HStack(spacing: 8) {
                 Label("Wi-Fi", systemImage: "wifi").font(.headline)
                 Spacer()
                 Toggle("Wi-Fi", isOn: Binding(get: { monitor.wifi?.powered ?? false }, set: { monitor.setWiFiPower($0) }))
                     .toggleStyle(.switch).labelsHidden().controlSize(.small)
                     .disabled(monitor.wifi == nil || monitor.busy.contains("wifi-power"))
                     .accessibilityIdentifier("wifi-power")
+                if let close { BoardCloseButton(label: "Close Wi-Fi", action: close) }
             }
             if let wifi = monitor.wifi {
                 switch wifi.state {
@@ -287,6 +289,7 @@ struct WiFiBoard: View {
             }.controlSize(.small)
         }
         .padding(16).frame(width: 360)
+        .onExitCommand { close?() }
         .onAppear {
             monitor.start(.wifi)
             store.setSurfaceMetrics("wifi-board-\(id)", ["network.download", "network.upload"], interval: 2)
@@ -395,12 +398,13 @@ struct BluetoothBoard: View {
     @ObservedObject var store: MonitoringStore
     let id: UUID
     let configure: () -> Void
+    var close: (() -> Void)? = nil
     @StateObject private var monitor = ConnectivityMonitor()
     @ObservedObject private var access = ConnectivityAccess.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
+            HStack(spacing: 8) {
                 Label { Text("Bluetooth") } icon: { BluetoothRune() }.font(.headline)
                 Spacer()
                 if monitor.bluetooth?.access == .allowed {
@@ -409,6 +413,7 @@ struct BluetoothBoard: View {
                         .disabled(monitor.busy.contains("bluetooth-power"))
                         .accessibilityIdentifier("bluetooth-power")
                 }
+                if let close { BoardCloseButton(label: "Close Bluetooth", action: close) }
             }
             if let bluetooth = monitor.bluetooth {
                 switch bluetooth.access {
@@ -434,6 +439,7 @@ struct BluetoothBoard: View {
             }.controlSize(.small)
         }
         .padding(16).frame(width: 360)
+        .onExitCommand { close?() }
         .onAppear { monitor.start(.bluetooth) }
         .onDisappear { monitor.stop() }
         // A sprite showing "allow access" picks the readings up at its next sample once access is granted.

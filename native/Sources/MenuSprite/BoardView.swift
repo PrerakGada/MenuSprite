@@ -27,10 +27,12 @@ struct BoardView: View {
     @ObservedObject var monitoring: MonitoringStore
     var editing: BoardEditing? = nil
     var configure: () -> Void = {}
+    var close: (() -> Void)? = nil
 
-    init(config: SpriteConfiguration, environment: BoardEnvironment, editing: BoardEditing? = nil, configure: @escaping () -> Void = {}) {
+    init(config: SpriteConfiguration, environment: BoardEnvironment, editing: BoardEditing? = nil,
+         configure: @escaping () -> Void = {}, close: (() -> Void)? = nil) {
         self.config = config; self.environment = environment; self.monitoring = environment.monitoring
-        self.editing = editing; self.configure = configure
+        self.editing = editing; self.configure = configure; self.close = close
     }
 
     var body: some View {
@@ -45,13 +47,22 @@ struct BoardView: View {
                     Image(systemName: config.symbol).font(.system(size: 14, weight: .semibold))
                     Text(config.name).font(.system(size: 15, weight: .semibold))
                     Spacer()
-                    if editing == nil { Button("Configure…", action: configure).controlSize(.small) }
+                    if editing == nil {
+                        Button("Configure…", action: configure).controlSize(.small)
+                        if let close { BoardCloseButton(label: "Close \(config.name)", action: close) }
+                    }
                 }
             }
             BlockView(block: board.root, context: context)
         }
         .padding(16)
         .frame(width: board.width, alignment: .topLeading)
+        .overlay(alignment: .topTrailing) {
+            if !board.showHeader, editing == nil, let close {
+                BoardCloseButton(label: "Close \(config.name)", action: close)
+                    .padding(10)
+            }
+        }
     }
 }
 

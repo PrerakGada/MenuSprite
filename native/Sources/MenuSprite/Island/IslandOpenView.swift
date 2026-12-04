@@ -68,7 +68,11 @@ struct IslandOpenView: View {
                 }
                 Text(title).font(.system(size: 16, weight: .semibold)).lineLimit(1).fixedSize()
                 if presentation.destination == .explore {
-                    ExploreSearchField(query: $presentation.exploreQuery)
+                    ExploreSearchField(query: $presentation.exploreQuery) {
+                        if let first = IslandNavigation.search(presentation.exploreQuery, in: environment.visibleSections).first {
+                            commands.open(.section(first))
+                        }
+                    }
                 }
             }
         }
@@ -92,6 +96,15 @@ struct IslandOpenView: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .accessibilityLabel("More")
+            Button(action: commands.close) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(presentation.headerHover ? 0.9 : 0.6))
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(IslandButtonStyle(cornerRadius: 8))
+            .help("Collapse Dynamic Island")
+            .accessibilityLabel("Close")
         }
     }
 
@@ -166,6 +179,7 @@ struct ExploreGallery: View {
 
 struct ExploreSearchField: View {
     @Binding var query: String
+    var onSubmit: () -> Void = {}
     var body: some View {
         HStack(spacing: 4) {
             Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(IslandStyle.secondaryText)
@@ -173,6 +187,17 @@ struct ExploreSearchField: View {
                 .textFieldStyle(.plain)
                 .font(.system(size: 12))
                 .frame(maxWidth: 160)
+                .onSubmit(onSubmit)
+            if !query.isEmpty {
+                Button { query = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(IslandStyle.secondaryText)
+                }
+                .buttonStyle(.plain)
+                .help("Clear search")
+                .accessibilityLabel("Clear search")
+            }
         }
         .padding(.horizontal, 8)
         .frame(height: 24)

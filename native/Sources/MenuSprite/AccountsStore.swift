@@ -97,6 +97,10 @@ final class AccountsStore: ObservableObject {
     // MARK: Board
 
     func rows(_ provider: AIProvider) -> [Row] {
+        if provider == .antigravity {
+            guard overview.antigravityInstalled else { return [] }
+            return [Row(provider: .antigravity, email: "Antigravity CLI", plan: "", isLive: true, isSaved: true, hasCredential: true)]
+        }
         let active = overview.activeEmail(provider)
         var rows = overview.config.accounts(for: provider).map { account in
             Row(provider: provider, email: account.email, plan: account.subscriptionType, isLive: account.email == active,
@@ -152,7 +156,7 @@ final class AccountsStore: ObservableObject {
             for row in rows where usage[row.id] == nil { usage[row.id] = .loading }
             await withTaskGroup(of: (String, UsageState).self) { group in
                 for row in rows {
-                    let readLive = row.isLive && overview.live[row.provider] != nil
+                    let readLive = row.isLive && (overview.live[row.provider] != nil || !row.provider.supportsAccountSwitching)
                     group.addTask {
                         let result = readLive
                             ? await source.activeUsage(row.provider, force: force)
@@ -174,7 +178,7 @@ final class AccountsStore: ObservableObject {
             // Scanned from local logs on its own schedule, so it never delays the account rows — and
             // only once Prerak has turned it on, because the first pass is minutes of parsing.
             if let source = self.spendSource, SpendPreference.isEnabled {
-                for provider in AIProvider.allCases where !Task.isCancelled {
+                for provider in AIProvider.spendTracked where !Task.isCancelled {
                     if let summary = await source.summary(provider, force: force) { self.spend[provider] = summary }
                 }
             }
@@ -513,7 +517,7 @@ final class AccountsStore: ObservableObject {
         claudeSwitcherRunning = running
         watchesWalls = config.isAutoSwitchEnabled(.claude) && !running
         var wait = AutoSwitchPolicy.cadence
-        for provider in AIProvider.allCases {
+        for provider in AIProvider.switchable {
             guard config.isAutoSwitchEnabled(provider), !running else { continue }
             guard !busy.contains(provider), signInTasks[provider] == nil, let activeEmail = overview.activeEmail(provider) else { continue }
             let wall = hitWall && provider == .claude

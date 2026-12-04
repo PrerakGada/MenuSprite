@@ -44,7 +44,7 @@ import Testing
 private final class FakeHardware: PowerHardware {
     var values: [String:[UInt8]] = ["CHTE":[0,0,0,0],"CHIE":[0]]
     var percent = 82
-    var plugged = true
+    var plugged: Bool? = true
     var failOn: String?
     var writes: [String] = []
     func read(_ key: String) -> [UInt8]? { values[key] }
@@ -132,6 +132,33 @@ private func recoveryURL() throws -> URL {
     #expect(c.handle(.init(.startLid)).lidActive && disabled)
     c.lastHeartbeat = -.infinity; c.tick()
     #expect(!disabled && !c.needsRecovery)
+}
+
+@Test @MainActor func closedLidFollowsTheAppNotTheCable() throws {
+    let h = FakeHardware(), url = try recoveryURL()
+    defer { try? FileManager.default.removeItem(at:url.deletingLastPathComponent()) }
+    var disabled = false, writes = 0
+    let c = PowerController(hardware:h,recoveryURL:url,execute:{ _,args in
+        if args == ["-g"] { return "SleepDisabled \(disabled ? 1 : 0)" }
+        if args.first == "disablesleep" { disabled = args.last == "1"; writes += 1 }
+        return ""
+    })
+    // On battery it starts, with no deadline of its own (0 = until the app stops it).
+    h.plugged = false; h.percent = 40
+    #expect(c.handle(.init(.startLid, duration: 0)).lidActive && disabled)
+    c.tick(); #expect(disabled)
+    // Asked again (a reconnect or a wake) while holding it: no error, nothing rewritten.
+    let again = c.handle(.init(.startLid, duration: 0))
+    #expect(again.lidActive && again.error == nil && writes == 1)
+    // A cable that reads as unknown never drops it; a nearly flat battery does.
+    h.plugged = nil; c.tick(); #expect(disabled)
+    h.plugged = false; h.percent = 5; c.tick(); #expect(!disabled && !c.needsRecovery)
+    // And it will not start that low.
+    #expect(!c.handle(.init(.startLid, duration: 0)).lidActive && !disabled)
+    // A deadline the app asks for still ends it.
+    h.plugged = true; h.percent = 80
+    #expect(c.handle(.init(.startLid, duration: 60)).lidActive)
+    c.deadline = Date().addingTimeInterval(-1); c.tick(); #expect(!disabled)
 }
 
 @Test @MainActor func unknownOriginalFirmwareStateIsNeverOverwritten() throws {
@@ -265,4 +292,34 @@ private final class AdapterOnlyHardware: PowerHardware {
     var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(PowerRequest(.status))) as! [String: Any]
     json.removeValue(forKey: "lowPower")
     #expect(try JSONDecoder().decode(PowerRequest.self, from: JSONSerialization.data(withJSONObject: json)).lowPower == nil)
+}
+
+@Test @MainActor func explicitClearExternalSleepDisableResetsLeftoverStateAndAllowsStartLid() throws {
+    let h = FakeHardware(), url = try recoveryURL()
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    var disabled = true
+    var pmsetCalls: [[String]] = []
+    let c = PowerController(hardware: h, recoveryURL: url, execute: { _, args in
+        pmsetCalls.append(args)
+        if args == ["-g"] { return "SleepDisabled \(disabled ? 1 : 0)" }
+        if args == ["disablesleep", "0"] { disabled = false; return "" }
+        if args == ["disablesleep", "1"] { disabled = true; return "" }
+        return ""
+    })
+
+    // Automatic startLid still refuses an external SleepDisabled 1 without touching pmset.
+    let blocked = c.handle(.init(.startLid, duration: 0))
+    #expect(!blocked.lidActive && blocked.sleepDisabled == true && blocked.error != nil)
+    #expect(!pmsetCalls.contains(["disablesleep", "0"]))
+
+    // Explicit user-confirmed reset clears SleepDisabled 1 and restores normal sleep.
+    let cleared = c.handle(.init(.clearExternalSleepDisable))
+    #expect(!cleared.lidActive && cleared.sleepDisabled == false && cleared.error == nil)
+    #expect(pmsetCalls.contains(["disablesleep", "0"]))
+
+    // Afterwards, MenuSprite can cleanly take ownership of closed-lid mode.
+    let owned = c.handle(.init(.startLid, duration: 0))
+    #expect(owned.lidActive && owned.sleepDisabled == true && owned.error == nil)
+    try c.restoreAll()
+    #expect(!disabled)
 }

@@ -19,7 +19,10 @@ struct IslandActivityTab: View {
     // MARK: At rest
 
     private var atRest: some View {
-        IslandSettingsCard(title: "At rest") {
+        let reasons = IslandRestContent.allCases.compactMap { rest -> String? in
+            unavailableReason(rest)
+        }
+        return IslandSettingsCard(title: "At rest") {
             HStack(spacing: 12) {
                 ForEach(IslandRestContent.allCases, id: \.self) { rest in
                     let reason = unavailableReason(rest)
@@ -31,6 +34,16 @@ struct IslandActivityTab: View {
                     }
                 }
             }
+            if !reasons.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(reasons, id: \.self) { reason in
+                        Text(reason)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
             IslandSwitchRow(symbol: "menubar.rectangle", title: "Show over the menus",
                             caption: "Keeps the timer, music and other live activity on screen when the menu bar is full, drawing over the menus beside the camera.",
                             isOn: settings.binding(\.coversMenus))
@@ -38,12 +51,20 @@ struct IslandActivityTab: View {
         }
     }
 
-    /// AI limits needs the AI Agents section; a saved choice survives while it is away.
+    /// Explains why an At rest option cannot be used right now; saved choices survive while away.
     private func unavailableReason(_ rest: IslandRestContent) -> String? {
-        guard rest == .aiLimits else { return nil }
-        let agents = environment.availability(of: .agents)
-        if let reason = agents.reason { return "Needs the AI Agents section. \(reason)" }
-        return settings.value.isVisible(.agents) ? nil : "Show “AI Agents” on the Content tab to rest on AI limits."
+        switch rest {
+        case .nothing:
+            return nil
+        case .battery:
+            return SystemCardSupport.hasBattery ? nil : "Battery at rest is unavailable because this Mac has no battery."
+        case .music:
+            return settings.value.isVisible(.music) ? nil : "Show “Now Playing” on the Content tab to rest on music."
+        case .aiLimits:
+            let agents = environment.availability(of: .agents)
+            if let reason = agents.reason { return "AI limits needs the AI Agents section. \(reason)" }
+            return settings.value.isVisible(.agents) ? nil : "Show “AI Agents” on the Content tab to rest on AI limits."
+        }
     }
 
     // MARK: Indicators

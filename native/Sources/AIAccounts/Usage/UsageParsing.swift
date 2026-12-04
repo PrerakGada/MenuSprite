@@ -77,6 +77,12 @@ enum UsageParse {
 }
 
 extension UsageSnapshot {
+    func withPlan(_ plan: String?) -> UsageSnapshot {
+        UsageSnapshot(provider: provider, accountEmail: accountEmail, plan: plan, windows: windows,
+                      extraUsage: extraUsage, creditsRemaining: creditsRemaining, creditDollars: creditDollars,
+                      resetCredits: resetCredits, breakdown: breakdown, fetchedAt: fetchedAt, notice: notice)
+    }
+
     func withNotice(_ notice: String?) -> UsageSnapshot {
         UsageSnapshot(provider: provider, accountEmail: accountEmail, plan: plan, windows: windows,
                       extraUsage: extraUsage, creditsRemaining: creditsRemaining, creditDollars: creditDollars,

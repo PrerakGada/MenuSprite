@@ -32,7 +32,8 @@ public struct SwitcherAccount: Sendable, Identifiable {
               let orgName = object["org_name"] as? String,
               let active = object["active"] as? Bool,
               let keychainAccount = object["keychain_account"] as? String,
-              let provider = AIProvider(rawValue: (object["provider"] as? String) ?? "claude") else { return nil }
+              let provider = AIProvider(rawValue: (object["provider"] as? String) ?? "claude"),
+              provider.supportsAccountSwitching else { return nil }
         self.init(email: email, subscriptionType: subscriptionType, orgName: orgName, active: active,
                   keychainAccount: keychainAccount,
                   oauthAccountJSON: (object["oauth_account"] as? [String: Any]).flatMap(SwitcherJSON.compact),

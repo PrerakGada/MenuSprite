@@ -29,6 +29,17 @@ enum ClaudeProfileAPI {
         ], timeout: 10)
     }
 
+    /// The plan's name as Anthropic shows it ("Ultra", "Max"), from `organization.plan_display_name`.
+    /// The login's own `subscriptionType`/`rateLimitTier` are written once at sign-in and do not name
+    /// newer plans: on 27 Nov 2026 an Ultra login still read "max" / "default_claude_max_20x".
+    static func planName(_ response: HTTPResponse) -> String? {
+        guard response.isSuccess, let body = UsageParse.object(response.body),
+              let organization = body["organization"] as? [String: Any] else { return nil }
+        if let name = CredentialJSON.nonEmpty(organization["plan_display_name"]) { return name }
+        guard let label = CredentialJSON.nonEmpty(organization["plan_display_label"]) else { return nil }
+        return label.hasSuffix(" plan") ? String(label.dropLast(5)) : label
+    }
+
     /// The organization a login belongs to, which a reset claim is addressed to.
     static func organizationID(accessToken: String, http: any HTTPTransport) async -> String? {
         guard let response = try? await http.send(request(accessToken: accessToken)), response.isSuccess,

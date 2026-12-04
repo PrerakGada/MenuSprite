@@ -1,10 +1,22 @@
 import Foundation
 
-/// The command-line agents whose live login MenuSprite reads and swaps.
+/// The command-line agents whose live usage (and, where supported, login switching) MenuSprite reads.
 public enum AIProvider: String, Codable, Sendable, CaseIterable, Identifiable {
-    case claude, codex
+    case claude, codex, antigravity
     public var id: String { rawValue }
-    public var title: String { self == .claude ? "Claude" : "Codex" }
+    public var title: String {
+        switch self {
+        case .claude: "Claude"
+        case .codex: "Codex"
+        case .antigravity: "Antigravity"
+        }
+    }
+    /// Whether this provider participates in Claude Switcher–compatible multi-account switching.
+    public var supportsAccountSwitching: Bool { self != .antigravity }
+    /// Whether MenuSprite reconstructs estimated API-rate spend from local session logs for this provider.
+    public var supportsSpendEstimates: Bool { self != .antigravity }
+    public static var switchable: [AIProvider] { allCases.filter(\.supportsAccountSwitching) }
+    public static var spendTracked: [AIProvider] { allCases.filter(\.supportsSpendEstimates) }
 }
 
 /// One rate-limit window exactly as the provider's server reports it. `usedPercent` is the
@@ -214,6 +226,8 @@ public protocol UsageFetching: Sendable {
     func invalidate(_ provider: AIProvider) async
     /// ⌘R: the Auto refresh interval starts again from its shortest wait.
     func restartAutoPacing() async
+    /// When the live login's cached figures for these providers go stale (nil when unknown).
+    func nextLiveRefreshDate(_ providers: [AIProvider]) async -> Date?
     /// When the earliest cached figure goes stale (nil when nothing is cached), so a board that is
     /// open can ask again at that moment even when the wait is decided by Auto.
     func nextRefreshDate() async -> Date?
@@ -221,6 +235,11 @@ public protocol UsageFetching: Sendable {
     /// copy. `grantID` picks a Claude grant; nil spends Codex's oldest credit. Never retried: a reset
     /// is spent at most once per call.
     func useReset(_ provider: AIProvider, savedEmail: String?, grantID: String?) async -> ResetUseOutcome
+}
+
+extension UsageFetching {
+    /// When the live login's cached figures for these providers go stale; nil when unknown.
+    public func nextLiveRefreshDate(_ providers: [AIProvider]) async -> Date? { nil }
 }
 
 public extension UsageFetching {

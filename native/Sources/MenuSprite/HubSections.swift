@@ -1,4 +1,7 @@
 import AppKit
+import AppUpdates
+import PowerControl
+import ServiceManagement
 import SwiftUI
 import SystemMonitoring
 
@@ -115,6 +118,7 @@ struct HubAppsSection: View {
 private struct HubAppsList: View {
     @ObservedObject var monitoring: MonitoringStore
     @ObservedObject var processes: MemoryBoardStore
+    @ObservedObject private var arming = ProcessQuitArming.shared
 
     private var content: ProcessBoardContent { .init(kind: processes.kind, monitoring: monitoring, processes: processes) }
 
@@ -154,7 +158,7 @@ private struct HubAppsList: View {
                             }
                         }
                         Spacer(minLength: 8)
-                        if ProcessQuitArming.shared.isArmed(row.id) {
+                        if arming.isArmed(row.id) {
                             Text("quitting…").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.orange)
                         } else {
                             Text(content.formatted(row))
@@ -328,20 +332,39 @@ struct HubSpritesSection: View {
                     HStack(spacing: 8) {
                         Image(systemName: config.symbol).font(.system(size: 14)).frame(width: 16)
                         Text(config.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                        if !config.enabled {
+                            Text("Paused").font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(Color.primary.opacity(0.06), in: Capsule())
+                        } else if !config.showInMenuBar {
+                            Text("Hidden").font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(Color.primary.opacity(0.06), in: Capsule())
+                        }
                         Spacer()
                         Button("Edit") { close(); actions.editSprite(config) }
                             .controlSize(.small).accessibilityIdentifier("hub-edit-\(config.id)")
                     }
                     Text(monitoring.menuText(config))
                         .font(.system(size: 13, design: .monospaced)).foregroundStyle(.secondary).lineLimit(2)
-                    HStack {
+                    HStack(spacing: 10) {
                         Toggle("Enabled", isOn: Binding(get: { config.enabled },
                                                         set: { monitoring.setEnabled(config.id, $0) }))
                             .toggleStyle(.switch).controlSize(.mini)
-                        Spacer()
+                        Spacer(minLength: 4)
                         Toggle("In menu bar", isOn: Binding(get: { config.showInMenuBar },
                                                             set: { monitoring.setMenuBar(config.id, $0) }))
                             .toggleStyle(.switch).controlSize(.mini)
+                        if placement.enabled && config.showInMenuBar {
+                            Picker("Side", selection: Binding(get: { placement.isLeft(config.id) },
+                                                              set: { placement.setLeft(config.id, $0) })) {
+                                Text("L").tag(true)
+                                Text("R").tag(false)
+                            }
+                            .pickerStyle(.segmented).labelsHidden().controlSize(.mini).frame(width: 58)
+                            .help("Place on the left strip or right side of the menu bar")
+                            .accessibilityLabel("\(config.name) menu bar side")
+                        }
                     }
                     .font(.system(size: 12))
                 }
@@ -383,21 +406,31 @@ struct HubWorkSection: View {
 struct HubToolsSection: View {
     @ObservedObject var monitoring: MonitoringStore
     @ObservedObject var power: PowerStore
+    var updates: AppUpdatesModel = AppUpdatesModel(updater: DisabledAppUpdater.shared)
     let actions: HubActions
     let close: () -> Void
+    @State private var hasFans = !BatteryHardware().fans().isEmpty
 
     var body: some View {
         HubScroll {
             HubFeedbackCard(close: close)
+            HubUpdatesCard(updates: updates, close: close)
             HubKeepAwakeCard(power: power, openPowerControls: { close(); actions.openPowerControls() })
             HubMenuBarSpacingCard()
             HubMenuBarIconCard()
-            HubCard(title: "Fans") { FanControlView(power: power) }
+            HubCard(title: "Fans") {
+                if hasFans {
+                    FanControlView(power: power)
+                } else {
+                    Text("This Mac has no fans.").font(.system(size: 12)).foregroundStyle(.secondary)
+                }
+            }
             HubCard(title: "Sensors") {
                 HubStat(label: "CPU temperature", value: monitoring.hubValue("sensor.cpuTemperature"))
                 HubStat(label: "GPU temperature", value: monitoring.hubValue("sensor.gpuTemperature"))
             }
         }
+        .onAppear { hasFans = !BatteryHardware().fans().isEmpty }
     }
 }
 
@@ -433,7 +466,7 @@ struct HubMenuBarIconCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
-                Toggle("", isOn: Binding(get: { monochrome }, set: { MenuBarIconChoice.monochrome = $0; monochrome = $0 }))
+                Toggle("", isOn: Binding(get: { choice.hasMonochrome && monochrome }, set: { MenuBarIconChoice.monochrome = $0; monochrome = $0 }))
                     .toggleStyle(.switch).controlSize(.small).labelsHidden()
                     .disabled(!choice.hasMonochrome)
                     .accessibilityLabel("Monochrome menu bar icon")
@@ -480,12 +513,14 @@ struct HubMenuBarIconCard: View {
 struct HubMenuBarSpacingCard: View {
     @State private var saved = MenuBarSpacing.current()
     @State private var atLogin = LoginItem.isEnabled
+    @State private var loginNeedsApproval = LoginItem.needsApproval
+    @State private var loginFailed = false
     @State private var failed = false
 
     var body: some View {
         HubCard(title: "Menu bar spacing") {
-            Picker("", selection: Binding(get: { saved.preset ?? .standard }, set: choose)) {
-                ForEach(MenuBarSpacing.Preset.allCases) { Text($0.title).tag($0) }
+            Picker("", selection: Binding<MenuBarSpacing.Preset?>(get: { saved.preset }, set: { if let preset = $0 { choose(preset) } })) {
+                ForEach(MenuBarSpacing.Preset.allCases) { Text($0.title).tag(Optional($0)) }
             }
             .pickerStyle(.segmented).labelsHidden().controlSize(.small)
             .accessibilityLabel("Menu bar item spacing")
@@ -523,11 +558,29 @@ struct HubMenuBarSpacingCard: View {
                     .accessibilityLabel("Open MenuSprite at login")
                     .accessibilityIdentifier("hub-open-at-login")
             }
-            if LoginItem.needsApproval {
-                Text("Switched off for MenuSprite in System Settings → General → Login Items. Turn it back on there.")
+            if loginNeedsApproval {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Switched off for MenuSprite in System Settings → General → Login Items. Turn it back on there.")
+                        .font(.system(size: 11)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    Button("Open Login Items…") {
+                        PanelInteraction.hold(for: 3)
+                        SMAppService.openSystemSettingsLoginItems()
+                    }
+                    .controlSize(.small)
+                }
+            } else if loginFailed {
+                Text("macOS could not update Open at login. Check System Settings → General → Login Items.")
                     .font(.system(size: 11)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
         }
+        .onAppear(perform: refreshState)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refreshState() }
+    }
+
+    private func refreshState() {
+        saved = MenuBarSpacing.current()
+        atLogin = LoginItem.isEnabled
+        loginNeedsApproval = LoginItem.needsApproval
     }
 
     private func choose(_ preset: MenuBarSpacing.Preset) {
@@ -536,7 +589,9 @@ struct HubMenuBarSpacingCard: View {
     }
 
     private func setLogin(_ enabled: Bool) {
-        LoginItem.set(enabled)
+        let ok = LoginItem.set(enabled)
         atLogin = LoginItem.isEnabled
+        loginNeedsApproval = LoginItem.needsApproval
+        loginFailed = !ok && !loginNeedsApproval
     }
 }

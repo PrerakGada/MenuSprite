@@ -22,6 +22,20 @@ over those menus, so the right side keeps its room for everything else.
   across the app's last menu, growing further if the sprites need more room, and never past the notch
   (`NSScreen.auxiliaryTopLeftArea`) or, on a display without one, the leftmost status item. Sprites
   that do not fit are clipped at the right. Pure rule: `LeftStripLayout` in `SystemMonitoring`, tested.
+- **Every display with a menu bar has its own strip** (28 Nov 2026, Prerak: the strip was missing from the
+  inactive monitor). With *Displays have separate Spaces* on, macOS draws a bar, status items included, on each
+  display, so right-side sprites were already on both; the strip followed `NSScreen.main` only. Now `LeftStrip`
+  keeps one `ScreenStrip` per display. **The inactive display's bar shows the menus of the app in front on that
+  display, not the frontmost app's** (seen: Arc active on the built-in, Safari's menus dimmed on the LG), so each
+  strip measures its own bar app: the frontmost app on the active display, elsewhere the owner of the topmost
+  ordinary window there (Finder when none). **Accessibility reports a menu's x on its own display but its y on
+  the active display**, so the display is matched by the Apple menu's x, never by y. The sprites' own buttons sit
+  on one strip; other displays draw copies (image, title, tooltip), and pressing a copy first moves the buttons
+  to that display, so the board, menu or drag happens there. A display that goes away hands the buttons on.
+  Status items are not windows on macOS 27, so where neither a notch nor a status item bounds the strip and the
+  menus could not be read, it takes only the sprites' room rather than running across the status items.
+  Seen on screen 28 Nov: both strips through Safari (LG) → Arc → iTerm2 (built-in), and the strip moving to the
+  LG when the built-in display went away. Not yet seen: clicking a copy to open a board on the other display.
 - **Look — a choice, `MenuSprite.LeftStripBackground`** (hub → Sprites → *Left strip* → *Under the sprites*, or a
   strip sprite's right-click → *Left strip*, or the Sprites window's Left strip page). Changed 27 Nov 2026: friends found the black pill loud on light
   wallpapers, a separate block across the bar.

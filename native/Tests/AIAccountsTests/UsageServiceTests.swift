@@ -465,3 +465,66 @@ private func snapshot(session: Double, weekly: Double = 10, resetsIn: TimeInterv
     for _ in 0..<17 { waits.append(critical.observe(snapshot(session: 10, weekly: 98, at: now), now: now)) }
     #expect(waits == Array(repeating: 120, count: 15) + [300, 300])
 }
+
+// MARK: - Plan name
+
+/// 27 Nov 2026: an Ultra login still carried "max" / "default_claude_max_20x"; only the profile names it.
+@Test func planNameComesFromTheProfileAndIsAskedOncePerSixHours() async throws {
+    let sandbox = UsageSandbox(); defer { sandbox.cleanup() }
+    try sandbox.setClaudeState(email: "developer@example.com")
+    try sandbox.setLiveClaude(UsageFixtures.claudeCredential())
+    let http = FakeTransport { request, _ in
+        if request.url == ClaudeProfileAPI.url {
+            return UsageFixtures.response(200, ["organization": ["organization_type": "claude_max",
+                                                                  "rate_limit_tier": "default_claude_max_20x",
+                                                                  "plan_display_name": "Ultra", "plan_display_label": "Ultra plan"]])
+        }
+        return UsageFixtures.response(200, UsageFixtures.claudeUsageBody())
+    }
+    let clock = sandbox.clock
+    let service = UsageService(paths: sandbox.paths, keychain: sandbox.keychain, http: http, now: { clock.now },
+                               refreshInterval: { 60 }, readsPlanName: true)
+    #expect(try await service.activeUsage(.claude, force: false).get().plan == "Ultra")
+    sandbox.clock.advance(61)
+    #expect(try await service.activeUsage(.claude, force: false).get().plan == "Ultra")
+    #expect(http.requests.filter { $0.url == ClaudeProfileAPI.url }.count == 1)
+    sandbox.clock.advance(6 * 3600)
+    _ = await service.activeUsage(.claude, force: false)
+    #expect(http.requests.filter { $0.url == ClaudeProfileAPI.url }.count == 2)
+}
+
+@Test func planNameFallsBackToTheLabelThenToTheLogin() async throws {
+    let named = UsageFixtures.response(200, ["organization": ["plan_display_name": "Ultra"]])
+    let labelled = UsageFixtures.response(200, ["organization": ["plan_display_label": "Ultra plan"]])
+    #expect(ClaudeProfileAPI.planName(named) == "Ultra")
+    #expect(ClaudeProfileAPI.planName(labelled) == "Ultra")
+    #expect(ClaudeProfileAPI.planName(UsageFixtures.response(200, ["organization": [String: Any]()])) == nil)
+    #expect(ClaudeProfileAPI.planName(UsageFixtures.response(500)) == nil)
+    // A failed profile request keeps the login's own plan and never fails the usage refresh.
+    let sandbox = UsageSandbox(); defer { sandbox.cleanup() }
+    try sandbox.setClaudeState(email: "developer@example.com")
+    try sandbox.setLiveClaude(UsageFixtures.claudeCredential())
+    let http = FakeTransport { request, _ in
+        request.url == ClaudeProfileAPI.url ? UsageFixtures.response(500) : UsageFixtures.response(200, UsageFixtures.claudeUsageBody())
+    }
+    let clock = sandbox.clock
+    let service = UsageService(paths: sandbox.paths, keychain: sandbox.keychain, http: http, now: { clock.now }, readsPlanName: true)
+    #expect(try await service.activeUsage(.claude, force: false).get().plan == "Max 20x")
+}
+
+/// The menu bar wakes when the live figures go stale, so a new figure is not held back by a second clock.
+@Test func nextLiveRefreshDateIsWhenTheLiveFiguresGoStale() async throws {
+    let sandbox = UsageSandbox(); defer { sandbox.cleanup() }
+    try sandbox.setClaudeState(email: "developer@example.com")
+    try sandbox.setLiveClaude(UsageFixtures.claudeCredential())
+    let http = FakeTransport { _, _ in UsageFixtures.response(200, UsageFixtures.claudeUsageBody()) }
+    let clock = sandbox.clock
+    let service = UsageService(paths: sandbox.paths, keychain: sandbox.keychain, http: http, now: { clock.now },
+                               refreshInterval: { 60 })
+    #expect(await service.nextLiveRefreshDate([.claude]) == nil)
+    let fetchedAt = clock.now
+    _ = await service.activeUsage(.claude, force: false)
+    #expect(await service.nextLiveRefreshDate([.claude]) == fetchedAt.addingTimeInterval(60))
+    // Providers the menu bar is not showing never set its wake time.
+    #expect(await service.nextLiveRefreshDate([.codex]) == nil)
+}

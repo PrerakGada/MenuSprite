@@ -199,7 +199,10 @@ public final class PowerController {
             if ProcessInfo.processInfo.systemUptime - lastHeartbeat > 65 { try restoreAll(); throw PowerFailure(Self.disconnected) }
             let state = hardware.snapshot()
             if ProcessInfo.processInfo.thermalState == .critical { try restoreAll(); throw PowerFailure("Controls stopped at critical thermal state") }
-            if recovery.lidOwned && (state.pluggedIn != true || (state.percent ?? 0) <= 20 || Date() >= (deadline ?? .distantPast)) { try restoreLid() }
+            // Closed-lid mode follows the app's Keep Awake session, which ends it; here only a nearly
+            // flat battery or a deadline the app asked for. It used to need the charger and stop on any
+            // unplug: on 26 Nov 17:45 Keep Awake was on, on battery, and closing the lid slept the Mac.
+            if recovery.lidOwned && (Self.lidBatteryCritical(state) || Date() >= (deadline ?? .distantFuture)) { try restoreLid() }
             if mode != .off {
                 try noBatteryConflict()
                 guard let percent = state.percent, state.pluggedIn != nil else { throw PowerFailure("Battery state unavailable; restoring controls") }
@@ -248,6 +251,11 @@ private func sleepDisabled() -> Bool? {
     }
     return nil
 }
+    /// The helper's own last stop for closed-lid mode: on battery at 5% or less. The app's battery
+    /// floor usually ends it sooner; this one holds even if the app is gone or set to "never".
+    static func lidBatteryCritical(_ state: PowerSnapshot) -> Bool {
+        state.pluggedIn == false && (state.percent ?? 100) <= 5
+    }
     public var needsRecovery: Bool { recoveryUnavailable || !recovery.original.isEmpty || recovery.lidOwned || recovery.fansOwned == true }
     public func snapshot() -> PowerSnapshot {
         var result = hardware.snapshot(); result.mode = mode; result.band = band
@@ -280,6 +288,13 @@ private func sleepDisabled() -> Bool? {
             case .stopAll: try restoreAll()
             case .stopBattery: try restoreBattery()
             case .stopLid: try restoreLid()
+            case .clearExternalSleepDisable:
+                // Explicit user-confirmed recovery for a `SleepDisabled 1` left behind by another
+                // utility (for example one that was deleted). Automatic `.startLid` never calls this.
+                _ = try execute("/usr/bin/pmset", ["disablesleep", "0"])
+                guard sleepDisabled() == false else { throw PowerFailure("macOS did not confirm re-enabled sleep") }
+                recovery.lidOwned = false; deadline = nil; try save()
+                lastError = nil
             case .chargeLimit:
                 // macOS enforces this itself, through sleep and after MenuSprite quits, so
                 // nothing is journaled and no timer runs for it.
@@ -308,14 +323,17 @@ private func sleepDisabled() -> Bool? {
                 band = request.band; mode = request.mode; lastError = nil; tick()
             case .startLid:
                 guard recovery.original.isEmpty || mode != .off else { throw PowerFailure("Battery recovery must finish first") }
-                guard request.duration.isFinite, (60...86400).contains(request.duration) else { throw PowerFailure("Choose a closed-lid session of 1 minute to 24 hours") }
-                let s = hardware.snapshot()
-                guard s.pluggedIn == true, (s.percent ?? 0) > 20 else { throw PowerFailure("Closed-lid mode requires AC power and battery above 20%") }
+                // 0 = until the app stops it (Keep Awake ending, quit or a missed heartbeat).
+                guard request.duration.isFinite, request.duration == 0 || (60...86400).contains(request.duration) else { throw PowerFailure("Choose a closed-lid session of 1 minute to 24 hours") }
+                let newDeadline = request.duration > 0 ? Date().addingTimeInterval(request.duration) : nil
+                // Asked again while already holding it (a reconnect, a wake): keep holding, new deadline.
+                if recovery.lidOwned && sleepDisabled() == true { deadline = newDeadline; lastError = nil; break }
+                guard !Self.lidBatteryCritical(hardware.snapshot()) else { throw PowerFailure("The battery is too low to keep going with the lid closed. Connect the charger.") }
                 guard sleepDisabled() == false else { throw PowerFailure("System sleep is already disabled by another setting or utility. Turn that off first.") }
                 recovery.lidOwned = true; try save()
                 _ = try execute("/usr/bin/pmset",["disablesleep","1"])
                 guard sleepDisabled() == true else { throw PowerFailure("macOS did not confirm disabled sleep") }
-                deadline = Date().addingTimeInterval(request.duration); lastError = nil
+                deadline = newDeadline; lastError = nil
             }
         } catch { lastError = error.localizedDescription }
         schedule(); return snapshot()

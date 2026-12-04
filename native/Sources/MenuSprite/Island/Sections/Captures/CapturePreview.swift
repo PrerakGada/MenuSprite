@@ -338,6 +338,10 @@ final class CaptureFloatingPreviewPanel: CaptureUtilityPanel {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         controller?.handleFloatingKey(event) == true || super.performKeyEquivalent(with: event)
     }
+
+    override func cancelOperation(_ sender: Any?) {
+        controller?.perform(.close)
+    }
 }
 
 struct CaptureFloatingPreviewView: View {

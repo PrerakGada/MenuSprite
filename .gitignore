@@ -11,6 +11,8 @@ __pycache__/
 # Machine-local agent context and operational records
 /AGENTS.md
 /CLAUDE.md
+/GEMINI.md
+/.agents/
 /.claude/
 /.codex/
 /_memory/

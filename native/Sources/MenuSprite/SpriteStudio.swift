@@ -21,6 +21,9 @@ final class StudioModel: ObservableObject {
     private var redoStack: [SpriteConfiguration] = []
     private var lastCoalesced = Date.distantPast
     private var saveTask: Task<Void, Never>?
+    /// True once this sprite has existed in `store.sprites`, so external deletion closes the studio
+    /// instead of leaving it open as a ghost unsaved copy.
+    private(set) var wasSaved: Bool
 
     init(config: SpriteConfiguration, store: MonitoringStore) {
         var value = config
@@ -29,6 +32,7 @@ final class StudioModel: ObservableObject {
         self.config = value
         self.original = value
         self.store = store
+        self.wasSaved = store.sprites.contains { $0.id == value.id }
         store.preview(design: value.design)
     }
 
@@ -104,7 +108,17 @@ final class StudioModel: ObservableObject {
     }
     func saveNow() {
         saveTask?.cancel(); saveTask = nil
+        wasSaved = true
         store.save(config)
+    }
+    /// Reflects sidebar/menu-bar switches (running, menu-bar visibility) without overwriting in-progress edits.
+    func syncExternalFlags(from saved: SpriteConfiguration) {
+        wasSaved = true
+        guard saveTask == nil else { return }
+        if config.enabled != saved.enabled || config.showInMenuBar != saved.showInMenuBar {
+            config.enabled = saved.enabled
+            config.showInMenuBar = saved.showInMenuBar
+        }
     }
     /// Takes the copy an agent saved through the socket without saving over it. The studio's own copy becomes
     /// an undo step, so an edit made here a moment earlier is not lost either.
@@ -168,28 +182,55 @@ final class StudioModel: ObservableObject {
         text.style.align = .trailing
         add(text)
     }
-    /// Adds a value and, when a text is selected, puts it at the end of that text.
-    func addVariable(_ variable: SpriteVariable, insertIntoSelection: Bool = true) {
+    /// Adds a value and inserts or binds it in one undoable step. When designing the board, binds the
+    /// selected board block if it takes a value and never mutates the menu-bar face behind the user's back.
+    @discardableResult
+    func addVariable(_ variable: SpriteVariable, insertIntoSelection: Bool = true) -> String {
+        var addedID = ""
+        var newSelection: String?
+        let onBoard = showingBoard
+        let faceTarget = selection
+        let boardTarget = boardSelection
         edit { design in
             var variable = variable
             variable.id = design.freshVariableID(variable.id)
+            addedID = variable.id
             design.variables.append(variable)
+            guard insertIntoSelection else { return }
+            if onBoard {
+                guard let boardTarget, let block = design.board?.root.find(boardTarget) else { return }
+                switch block.kind {
+                case .value, .chart, .gauge, .toggle:
+                    design.board?.root.update(boardTarget) { $0.variable = addedID }
+                case .output where variable.command != nil:
+                    design.board?.root.update(boardTarget) { $0.variable = addedID }
+                case .stats:
+                    design.board?.root.update(boardTarget) { if !$0.variables.contains(addedID) { $0.variables.append(addedID) } }
+                default: break
+                }
+                return
+            }
+            if let faceTarget, let node = design.node(faceTarget), node.kind == .text {
+                design.root.update(node.id) { $0.segments.append(.value(addedID)) }
+            } else if let faceTarget, let node = design.node(faceTarget), node.kind == .bar || node.kind == .battery {
+                design.root.update(node.id) { $0.variable = addedID }
+            } else {
+                var text = DesignNode.text([.value(addedID)], size: 12, name: "Value")
+                text.style.align = .trailing
+                let target = faceTarget ?? design.root.id
+                if !design.insert(text, at: .right, of: target) { design.root.children.append(text) }
+                newSelection = text.id
+            }
         }
-        guard let added = design.variables.last else { return }
-        if insertIntoSelection, let node = selectedNode, node.kind == .text {
-            edit { $0.root.update(node.id) { $0.segments.append(.value(added.id)) } }
-        } else if insertIntoSelection, let node = selectedNode, node.kind == .bar || node.kind == .battery {
-            edit { $0.root.update(node.id) { $0.variable = added.id } }
-        } else if insertIntoSelection {
-            addValueText(added.id)
-        }
+        if let newSelection { selection = newSelection }
+        return addedID
     }
     func addReading(_ metric: Metric, insertIntoSelection: Bool = true) {
         var format = ValueFormat()
         format.decimals = metric.unit == .watts || metric.unit == .celsius ? 1 : 0
         let key = metric.shortName.count > 1 && metric.shortName.allSatisfy(\.isLetter) ? metric.shortName : metric.name
-        addVariable(SpriteVariable(id: key, name: metric.name, source: .reading(metric: metric.id), format: format),
-                    insertIntoSelection: insertIntoSelection)
+        _ = addVariable(SpriteVariable(id: key, name: metric.name, source: .reading(metric: metric.id), format: format),
+                        insertIntoSelection: insertIntoSelection)
     }
     func deleteSelection() {
         guard let selection, selection != design.root.id else { return }
@@ -229,61 +270,85 @@ private struct StudioHeader: View {
     @ObservedObject private var placement = SpritePlacement.shared
 
     var body: some View {
-        HStack(spacing: 12) {
-            Button { choosingSymbol = true } label: {
-                Image(systemName: model.config.symbol).font(.system(size: 17)).frame(width: 34, height: 34)
-                    .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Button { choosingSymbol = true } label: {
+                    SymbolImage(name: model.config.symbol).font(.system(size: 17)).frame(width: 34, height: 34)
+                        .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.plain).help("The sprite's identity icon: shown in lists and when it is paused")
+                .accessibilityLabel("Choose sprite icon")
+                .popover(isPresented: $choosingSymbol) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Sprite icon").font(.headline)
+                            Spacer()
+                            Button { choosingSymbol = false } label: { Image(systemName: "xmark") }
+                                .buttonStyle(.borderless).keyboardShortcut(.cancelAction)
+                                .help("Close").accessibilityLabel("Close icon picker")
+                        }
+                        SymbolPicker(symbol: model.binding(\.symbol))
+                    }
+                    .frame(width: 330, height: 320).padding(12)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    TextField("Sprite name", text: model.binding(\.name, coalesce: true))
+                        .textFieldStyle(.plain).font(.system(size: 19, weight: .semibold, design: .rounded))
+                        .accessibilityIdentifier("sprite-name")
+                    Text(model.isSaved ? (model.hasChanges ? "Changes apply to the menu bar as you make them" : "Live in the menu bar") : "Not saved yet")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Button { model.undo() } label: { Image(systemName: "arrow.uturn.backward") }
+                    .keyboardShortcut("z", modifiers: .command).disabled(!model.canUndo).help("Undo")
+                Button { model.redo() } label: { Image(systemName: "arrow.uturn.forward") }
+                    .keyboardShortcut("z", modifiers: [.command, .shift]).disabled(!model.canRedo).help("Redo")
+                Button("Revert") { model.revert() }.disabled(!model.hasChanges)
+                    .help("Back to how this sprite was when you opened it")
+                if let template = model.template {
+                    Button("Reset to template") { model.resetToTemplate() }
+                        .help("Back to the gallery's “\(template.name)”: its design, values, rules and refresh. Undo brings your version back.")
+                        .accessibilityIdentifier("reset-to-template")
+                }
+                if !model.isSaved {
+                    Button("Add sprite") { model.saveNow() }.keyboardShortcut(.defaultAction).accessibilityIdentifier("save-sprite")
+                }
+                Button { close() } label: { Image(systemName: "xmark") }.buttonStyle(.borderless)
+                    .keyboardShortcut(.cancelAction).help("Close the studio").accessibilityLabel("Close studio")
             }
-            .buttonStyle(.plain).help("The sprite's identity icon: shown in lists and when it is paused")
-            .popover(isPresented: $choosingSymbol) {
-                SymbolPicker(symbol: model.binding(\.symbol)).frame(width: 330, height: 300).padding(12)
+            HStack(spacing: 14) {
+                Toggle("Running", isOn: model.binding(\.enabled)).toggleStyle(.switch).controlSize(.small)
+                    .help("Off stops its readings and commands").accessibilityIdentifier("sprite-enabled")
+                Toggle("In menu bar", isOn: model.binding(\.showInMenuBar)).toggleStyle(.switch).controlSize(.small)
+                    .accessibilityIdentifier("sprite-menu-visible")
+                Divider().frame(height: 16)
+                HStack(spacing: 6) {
+                    Text("Side").font(.caption).foregroundStyle(.secondary)
+                    // Where it sits applies at once and is not part of undo: it is this Mac's layout, kept apart from the design.
+                    Picker("Side", selection: Binding(get: { placement.showsLeft(model.id) }, set: { placement.setLeft(model.id, $0) })) {
+                        Text("Left").tag(true)
+                        Text("Right").tag(false)
+                    }
+                    .pickerStyle(.segmented).labelsHidden().frame(width: 92)
+                    .disabled(!model.config.showInMenuBar)
+                    .help(model.config.showInMenuBar
+                          ? "Left sits over the front app's menus (\(placement.reveal == .hover ? "rest the pointer on it for \(placement.hoverDelay.formatted()) s" : "point at it and hold ⌘") to see them); right sits with the other menu bar items"
+                          : "Turn on “In menu bar” to choose left or right side")
+                    .accessibilityIdentifier("sprite-side")
+                }
+                HStack(spacing: 6) {
+                    Text("Refresh").font(.caption).foregroundStyle(.secondary)
+                    Picker("Refresh", selection: model.binding(\.interval)) {
+                        ForEach([1.0, 2, 5, 10, 30, 60], id: \.self) { Text("Every \(Int($0)) s").tag($0) }
+                    }
+                    .labelsHidden().frame(width: 104).help("How often the menu bar redraws this sprite's readings")
+                    .accessibilityIdentifier("sprite-interval")
+                }
+                Spacer(minLength: 0)
             }
-            VStack(alignment: .leading, spacing: 2) {
-                TextField("Sprite name", text: model.binding(\.name, coalesce: true))
-                    .textFieldStyle(.plain).font(.system(size: 19, weight: .semibold, design: .rounded))
-                    .accessibilityIdentifier("sprite-name")
-                Text(model.isSaved ? (model.hasChanges ? "Changes apply to the menu bar as you make them" : "Live in the menu bar") : "Not saved yet")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 8)
-            Toggle("Running", isOn: model.binding(\.enabled)).toggleStyle(.switch).controlSize(.small)
-                .help("Off stops its readings and commands").accessibilityIdentifier("sprite-enabled")
-            Toggle("In menu bar", isOn: model.binding(\.showInMenuBar)).toggleStyle(.switch).controlSize(.small)
-                .accessibilityIdentifier("sprite-menu-visible")
-            // Where it sits applies at once and is not part of undo: it is this Mac's layout, kept apart from the design.
-            Picker("Side", selection: Binding(get: { placement.showsLeft(model.id) }, set: { placement.setLeft(model.id, $0) })) {
-                Text("Left").tag(true)
-                Text("Right").tag(false)
-            }
-            .pickerStyle(.segmented).labelsHidden().frame(width: 92)
-            .disabled(!model.config.showInMenuBar)
-            .help("Left sits over the front app's menus (\(placement.reveal == .hover ? "rest the pointer on it for \(placement.hoverDelay.formatted()) s" : "point at it and hold ⌘") to see them); right sits with the other menu bar items")
-            .accessibilityIdentifier("sprite-side")
-            Picker("Refresh", selection: model.binding(\.interval)) {
-                ForEach([1.0, 2, 5, 10, 30, 60], id: \.self) { Text("Every \(Int($0)) s").tag($0) }
-            }
-            .labelsHidden().frame(width: 104).help("How often the menu bar redraws this sprite's readings")
-            .accessibilityIdentifier("sprite-interval")
-            Divider().frame(height: 22)
-            Button { model.undo() } label: { Image(systemName: "arrow.uturn.backward") }
-                .keyboardShortcut("z", modifiers: .command).disabled(!model.canUndo).help("Undo")
-            Button { model.redo() } label: { Image(systemName: "arrow.uturn.forward") }
-                .keyboardShortcut("z", modifiers: [.command, .shift]).disabled(!model.canRedo).help("Redo")
-            Button("Revert") { model.revert() }.disabled(!model.hasChanges)
-                .help("Back to how this sprite was when you opened it")
-            if let template = model.template {
-                Button("Reset to template") { model.resetToTemplate() }
-                    .help("Back to the gallery's “\(template.name)”: its design, values, rules and refresh. Undo brings your version back.")
-                    .accessibilityIdentifier("reset-to-template")
-            }
-            if !model.isSaved {
-                Button("Add sprite") { model.saveNow() }.keyboardShortcut(.defaultAction).accessibilityIdentifier("save-sprite")
-            }
-            Button { close() } label: { Image(systemName: "xmark") }.buttonStyle(.borderless)
-                .keyboardShortcut(.cancelAction).help("Close the studio")
         }
         .controlSize(.small)
-        .padding(.horizontal, 18).padding(.vertical, 11)
+        .padding(.horizontal, 18).padding(.vertical, 10)
     }
 }
 
@@ -300,26 +365,85 @@ struct SymbolPicker: View {
                          "arrow.up", "arrow.down", "arrow.up.arrow.down", "checkmark.circle", "xmark.octagon",
                          "exclamationmark.triangle", "circle.fill", "square.fill", "triangle.fill", "person", "music.note", "gamecontroller",
                          SpriteSymbols.bluetooth, "wifi.slash", "airpodspro", "airpodsmax", "airpods", "beats.headphones", "headphones", "hifispeaker"]
+    private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            TextField("Any SF Symbol name, e.g. cup.and.saucer", text: $search)
-                .textFieldStyle(.roundedBorder)
-                .onSubmit { if SpriteSymbols.exists(search) { symbol = search } }
-            if !search.isEmpty {
-                let valid = SpriteSymbols.exists(search)
-                Button { symbol = search } label: {
-                    Label { Text(valid ? "Use “\(search)”" : "No symbol called “\(search)”") } icon: { SymbolImage(name: valid ? search : "questionmark") }
+            HStack(spacing: 4) {
+                TextField("Any SF Symbol name, e.g. cup.and.saucer", text: $search)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { if SpriteSymbols.exists(query) { symbol = query } }
+                if !search.isEmpty {
+                    Button { search = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                        .buttonStyle(.plain).help("Clear search").accessibilityLabel("Clear search")
+                }
+            }
+            if !query.isEmpty {
+                let valid = SpriteSymbols.exists(query)
+                Button { symbol = query } label: {
+                    Label { Text(valid ? "Use “\(query)”" : "No symbol called “\(query)”") } icon: { SymbolImage(name: valid ? query : "questionmark") }
                 }.disabled(!valid)
             }
             ScrollView {
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(34)), count: 8), spacing: 6) {
-                    ForEach(Self.common.filter { search.isEmpty || $0.localizedCaseInsensitiveContains(search) }, id: \.self) { name in
+                    ForEach(Self.common.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }, id: \.self) { name in
                         Button { symbol = name } label: { SymbolImage(name: name).frame(width: 30, height: 28) }
                             .buttonStyle(.borderless)
                             .background(symbol == name ? Color.accentColor.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 6))
                             .help(name)
                     }
                 }
+            }
+        }
+    }
+}
+
+/// An SF Symbol text field paired with a live preview button that opens the visual symbol picker.
+struct SymbolField: View {
+    let placeholder: String
+    @Binding var symbol: String
+    var allowEmpty = true
+    @State private var picking = false
+
+    var body: some View {
+        let trimmed = symbol.trimmingCharacters(in: .whitespacesAndNewlines)
+        let valid = !trimmed.isEmpty && SpriteSymbols.exists(trimmed)
+        HStack(spacing: 6) {
+            Button { picking = true } label: {
+                Group {
+                    if trimmed.isEmpty {
+                        Image(systemName: "star.square.on.square").foregroundStyle(.secondary)
+                    } else if valid {
+                        SymbolImage(name: trimmed)
+                    } else {
+                        Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                    }
+                }
+                .frame(width: 24, height: 22)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
+            }
+            .buttonStyle(.plain)
+            .help(trimmed.isEmpty ? "Choose an icon" : (valid ? "Change icon" : "Unknown symbol “\(trimmed)” · click to choose"))
+            .accessibilityLabel("Choose icon")
+            .popover(isPresented: $picking) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Choose icon").font(.headline)
+                        Spacer()
+                        if allowEmpty && !trimmed.isEmpty {
+                            Button("Remove") { symbol = ""; picking = false }
+                        }
+                        Button { picking = false } label: { Image(systemName: "xmark") }
+                            .buttonStyle(.borderless).keyboardShortcut(.cancelAction)
+                            .help("Close").accessibilityLabel("Close icon picker")
+                    }
+                    SymbolPicker(symbol: $symbol)
+                }
+                .frame(width: 330, height: 320).padding(12)
+            }
+            TextField(placeholder, text: $symbol).textFieldStyle(.roundedBorder)
+            if allowEmpty && !trimmed.isEmpty {
+                Button { symbol = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                    .buttonStyle(.plain).help("Clear icon").accessibilityLabel("Clear icon")
             }
         }
     }
@@ -370,10 +494,15 @@ struct ColorChoice: View {
         }
     }
     private func swatch<Content: View>(_ hex: String, help: String, @ViewBuilder content: () -> Content) -> some View {
-        Button { value = hex } label: {
+        let active = Self.matches(value, hex)
+        return Button { value = hex } label: {
             content().frame(width: 20, height: 20)
-                .overlay(Circle().stroke(value == hex ? Color.accentColor : Color.secondary.opacity(0.3), lineWidth: value == hex ? 2 : 1))
+                .overlay(Circle().stroke(active ? Color.accentColor : Color.secondary.opacity(0.3), lineWidth: active ? 2 : 1))
         }.buttonStyle(.plain).help(help)
+    }
+    static func matches(_ a: String, _ b: String) -> Bool {
+        func clean(_ s: String) -> String { s.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "#")).uppercased() }
+        return clean(a) == clean(b)
     }
     static func hex(_ color: Color) -> String? {
         guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return nil }

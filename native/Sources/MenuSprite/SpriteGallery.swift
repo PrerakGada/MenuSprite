@@ -13,11 +13,12 @@ struct SpriteGallery: View {
     @State private var previews: [String: SpriteConfiguration] = [:]
 
     private var category: SpriteTemplate.Category? { SpriteTemplate.Category(rawValue: categoryStored) }
-    private var searching: Bool { !search.trimmingCharacters(in: .whitespaces).isEmpty }
+    private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var searching: Bool { !query.isEmpty }
     private func matches(_ template: SpriteTemplate) -> Bool {
         guard searching else { return category.map { template.category == $0 } ?? true }
         return "\(template.name) \(template.summary) \(template.category.rawValue) \(template.readingIDs.joined(separator: " "))"
-            .localizedStandardContains(search)
+            .localizedStandardContains(query)
     }
 
     var body: some View {
@@ -26,8 +27,14 @@ struct SpriteGallery: View {
                 Text("Gallery").font(.headline)
                 Text("\(SpriteTemplates.all.count)").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                TextField("Search the gallery", text: $search).textFieldStyle(.roundedBorder)
-                    .frame(maxWidth: 260).accessibilityIdentifier("gallery-search")
+                HStack(spacing: 4) {
+                    TextField("Search the gallery", text: $search).textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 260).accessibilityIdentifier("gallery-search")
+                    if !search.isEmpty {
+                        Button { search = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                            .buttonStyle(.plain).help("Clear search").accessibilityLabel("Clear search")
+                    }
+                }
             }.padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 10)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
@@ -141,7 +148,11 @@ struct SpriteGallery: View {
             Spacer(minLength: 0)
             HStack(spacing: 6) {
                 if let first = added.first {
-                    Label("In your menu bar", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.secondary)
+                    let live = added.contains { $0.enabled && $0.showInMenuBar }
+                    let hidden = added.allSatisfy { !$0.showInMenuBar }
+                    let status = live ? "In your menu bar" : (hidden ? "Added · hidden" : "Added · paused")
+                    Label(status, systemImage: live ? "checkmark.circle.fill" : (hidden ? "eye.slash" : "pause.circle"))
+                        .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("Edit") { edit(first) }.accessibilityIdentifier("edit-template-\(template.id)")
                     Button { store.add(template) } label: { Image(systemName: "plus") }

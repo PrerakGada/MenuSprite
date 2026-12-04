@@ -1,5 +1,6 @@
 import AIAccounts
 import AppKit
+import AppUpdates
 import SwiftUI
 import SystemMonitoring
 
@@ -10,12 +11,18 @@ struct HubView: View {
     @ObservedObject var monitoring: MonitoringStore
     let power: PowerStore
     let accounts: AccountsStore
+    var updates: AppUpdatesModel = AppUpdatesModel(updater: DisabledAppUpdater.shared)
     let actions: HubActions
     let close: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             header
+            if updates.state.needsAttention {
+                HubUpdateBanner(updates: updates, close: close)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 10)
+            }
             HubTabRail(model: model)
                 .padding(.horizontal, 12)
                 .padding(.bottom, 12)
@@ -40,7 +47,7 @@ struct HubView: View {
         case .ai: AccountsBoard(store: accounts, close: close, embedded: true).accessibilityIdentifier("hub-ai")
         case .sprites: HubSpritesSection(monitoring: monitoring, actions: actions, close: close)
         case .work: HubWorkSection(actions: actions, close: close)
-        case .tools: HubToolsSection(monitoring: monitoring, power: power, actions: actions, close: close)
+        case .tools: HubToolsSection(monitoring: monitoring, power: power, updates: updates, actions: actions, close: close)
         }
     }
 
@@ -59,7 +66,10 @@ struct HubView: View {
         }
         .overlay(alignment: .trailing) {
             HStack(spacing: 6) {
-                Button { model.refresh() } label: { Image(systemName: "arrow.clockwise") }
+                Button {
+                    model.refresh()
+                    if model.tab == .power || model.tab == .tools { power.refresh() }
+                } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(.borderless).help("Refresh").accessibilityLabel("Refresh")
                     .accessibilityIdentifier("hub-refresh")
                 Button(action: close) { Image(systemName: "xmark") }

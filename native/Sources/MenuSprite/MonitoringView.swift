@@ -74,6 +74,16 @@ struct MonitoringView: View {
             if let saved = store.sprites.first(where: { $0.id == change.id }) { studio.adopt(saved) }
             else { studio.discard(); self.studio = nil }
         }
+        // Keep the open studio aligned with sidebar/menu-bar toggles or external removal.
+        .onChange(of: store.sprites) { _, sprites in
+            guard let studio else { return }
+            if let saved = sprites.first(where: { $0.id == studio.id }) {
+                studio.syncExternalFlags(from: saved)
+            } else if studio.wasSaved {
+                studio.discard()
+                self.studio = nil
+            }
+        }
         .onDisappear { studio?.close() }
     }
 
@@ -116,8 +126,14 @@ struct MonitoringView: View {
                     if let studio, !studio.isSaved {
                         SpriteRow(config: studio.config, store: store, selected: true, unsaved: true) { }
                     }
-                    ForEach(store.sprites) { config in
-                        SpriteRow(config: config, store: store, selected: studio?.id == config.id) { open(config) }
+                    ForEach(Array(store.sprites.enumerated()), id: \.element.id) { index, config in
+                        SpriteRow(config: config, store: store, selected: studio?.id == config.id,
+                                  canMoveUp: index > 0, canMoveDown: index < store.sprites.count - 1,
+                                  open: { open(config) },
+                                  onRemove: {
+                                      if studio?.id == config.id { studio?.discard(); studio = nil }
+                                      store.remove(config.id)
+                                  })
                     }
                 }.padding(.horizontal, 8)
             }
@@ -135,11 +151,17 @@ struct MonitoringView: View {
                 if store.discoveringSensors { ProgressView().controlSize(.small); Text("Discovering sensors…").font(.caption) }
                 else { Text("\(store.catalog.count)").font(.caption).foregroundStyle(.secondary) }
                 Spacer()
-                TextField("Search readings or sensor keys", text: $search).textFieldStyle(.roundedBorder)
-                    .frame(maxWidth: 300).accessibilityIdentifier("monitor-search")
+                HStack(spacing: 4) {
+                    TextField("Search readings or sensor keys", text: $search).textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 300).accessibilityIdentifier("monitor-search")
+                    if !search.isEmpty {
+                        Button { search = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                            .buttonStyle(.plain).help("Clear search").accessibilityLabel("Clear search")
+                    }
+                }
                 Button(openGroups.isEmpty ? "Expand all" : "Collapse all") {
                     openGroups = openGroups.isEmpty ? Set(MetricGroup.allCases) : []
-                }.controlSize(.small).disabled(!search.isEmpty)
+                }.controlSize(.small).disabled(!search.trimmingCharacters(in: .whitespaces).isEmpty)
             }.padding(.horizontal, 20).padding(.vertical, 14)
             Divider()
             ReadingGroupList(store: store, search: search, expanded: openGroupsBinding) { metric in
@@ -148,8 +170,11 @@ struct MonitoringView: View {
                     if !store.sprites.isEmpty {
                         Divider()
                         ForEach(store.sprites) { config in
-                            Button("Add to \(config.name)") { store.add(metric.id, to: config.id) }
-                                .disabled(config.metricIDs.contains(metric.id) || config.metricIDs.count >= 8)
+                            let alreadyHas = config.metricIDs.contains(metric.id)
+                                || (config.design?.variables.contains { $0.readingID == metric.id } ?? false)
+                            let atLimit = config.metricIDs.count >= 32
+                            Button("Add to \(config.name)") { addReading(metric, to: config) }
+                                .disabled(alreadyHas || atLimit)
                         }
                     }
                 } label: { Image(systemName: "plus.circle") }
@@ -157,6 +182,24 @@ struct MonitoringView: View {
                 .accessibilityIdentifier("add-reading-\(metric.id)")
             }.accessibilityIdentifier("monitor-readings")
         }
+    }
+
+    /// Adds a reading to an existing sprite's design (both its values and its menu-bar face) and saves it.
+    private func addReading(_ metric: Metric, to config: SpriteConfiguration) {
+        var updated = store.sprites.first(where: { $0.id == config.id }) ?? config
+        var design = updated.design ?? SpriteDesign.migrated(from: updated, metric: store.knownMetric)
+        guard !design.variables.contains(where: { $0.readingID == metric.id }) else { return }
+        var format = ValueFormat()
+        format.decimals = metric.unit == .watts || metric.unit == .celsius ? 1 : 0
+        let stem = metric.shortName.count > 1 && metric.shortName.allSatisfy(\.isLetter) ? metric.shortName : metric.name
+        let id = design.freshVariableID(stem)
+        design.variables.append(SpriteVariable(id: id, name: metric.name, source: .reading(metric: metric.id), format: format))
+        var text = DesignNode.text([.value(id)], size: 12, name: "Value")
+        text.style.align = .trailing
+        if !design.insert(text, at: .right, of: design.root.id) { design.root.children.append(text) }
+        updated.design = design
+        store.save(updated)
+        store.notice = "Added \(metric.name) to \(updated.name)."
     }
 
     /// Which category cards are open, remembered across window openings.
@@ -173,7 +216,10 @@ private struct SpriteRow: View {
     @ObservedObject var store: MonitoringStore
     var selected = false
     var unsaved = false
+    var canMoveUp = true
+    var canMoveDown = true
     let open: () -> Void
+    var onRemove: (() -> Void)? = nil
     @State private var hovering = false
 
     var body: some View {
@@ -214,8 +260,8 @@ private struct SpriteRow: View {
 
     @ViewBuilder private var actions: some View {
         Button("Design sprite…", action: open)
-        Button("Move up in list") { store.move(config.id, offset: -1) }
-        Button("Move down in list") { store.move(config.id, offset: 1) }
+        Button("Move up in list") { store.move(config.id, offset: -1) }.disabled(!canMoveUp)
+        Button("Move down in list") { store.move(config.id, offset: 1) }.disabled(!canMoveDown)
         Button("Duplicate") {
             var copy = config; copy.id = UUID(); copy.name = "\(config.name) copy"
             // The copy gets its own copy of the sprite's files and runs its commands there: sharing the
@@ -231,7 +277,9 @@ private struct SpriteRow: View {
             store.save(copy)
         }
         Divider()
-        Button("Remove sprite", role: .destructive) { store.remove(config.id) }
+        Button("Remove sprite", role: .destructive) {
+            if let onRemove { onRemove() } else { store.remove(config.id) }
+        }
     }
 }
 
@@ -247,7 +295,7 @@ struct MenuBarChip: View {
             if config.enabled, let output = store.renderDesign(config) {
                 Image(nsImage: StudioCanvas.scaled(output.image, zoom: 1, dark: dark))
             } else {
-                Image(systemName: config.symbol).font(.system(size: 12))
+                SymbolImage(name: config.symbol).font(.system(size: 12))
                 Text(config.enabled ? store.menuText(config) : "Paused").font(.system(size: 12))
             }
         }

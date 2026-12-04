@@ -48,10 +48,16 @@ struct WorkBoard: View {
             Text("Clients in this period").font(.caption).foregroundStyle(.secondary).padding(.leading, 19).padding(.top, 26).padding(.bottom, 9)
             ScrollView {
                 VStack(spacing: 2) {
+                    let ghostClient = store.client.flatMap { !$0.isEmpty && !store.clients.contains($0) ? $0 : nil }
+                    if let ghostClient {
+                        nav(ghostClient, icon: "building.2", active: !store.showAI && !store.showSource, trailing: "0h") { navigate(ghostClient) }
+                    }
                     ForEach(store.clients, id: \.self) { client in
                         nav(client, icon: "building.2", active: store.client == client && !store.showAI && !store.showSource) { navigate(client) }
                     }
-                    if store.clients.isEmpty { Text("Assigned clients appear here.").font(.caption).foregroundStyle(.secondary).padding(18) }
+                    if store.clients.isEmpty && ghostClient == nil {
+                        Text("Assigned clients appear here.").font(.caption).foregroundStyle(.secondary).padding(18)
+                    }
                 }
             }
             Divider().padding(.horizontal, 16)
@@ -96,6 +102,8 @@ struct WorkBoard: View {
                     Button("Time entries…") { store.export(detail: true) }
                 } label: { Label("Export CSV", systemImage: "square.and.arrow.up") }
                     .disabled(store.filtered.isEmpty || store.showAI || store.showSource)
+                    .help(store.showAI || store.showSource ? "Switch back to a client or All clients view to export CSV"
+                          : (store.filtered.isEmpty ? "No projects in the current view to export" : "Export the current view as CSV"))
                     .accessibilityIdentifier("work-export")
             }
             if !store.showAI && !store.showSource {
@@ -104,6 +112,7 @@ struct WorkBoard: View {
                         .labelsHidden().foregroundStyle(.primary).frame(width: 140).accessibilityIdentifier("work-period")
                     if store.period == .custom {
                         DatePicker("From", selection: $store.from, displayedComponents: .date).labelsHidden().frame(width: 105)
+                            .onChange(of: store.from) { _, next in if store.through < next { store.through = next } }
                         Text("to").foregroundStyle(.secondary)
                         DatePicker("Through", selection: $store.through, in: store.from..., displayedComponents: .date).labelsHidden().frame(width: 105)
                     } else {
@@ -111,9 +120,16 @@ struct WorkBoard: View {
                             .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                     }
                     Text("IST").font(.caption).foregroundStyle(.secondary)
+                        .help("All dates and daily totals use India Standard Time (Asia/Kolkata)")
                     Spacer(minLength: 4)
-                    TextField("Find a project", text: $store.search).textFieldStyle(.roundedBorder).frame(maxWidth: 180)
-                        .accessibilityIdentifier("work-search")
+                    HStack(spacing: 4) {
+                        TextField("Find a project", text: $store.search).textFieldStyle(.roundedBorder).frame(maxWidth: 180)
+                            .accessibilityIdentifier("work-search")
+                        if !store.search.isEmpty {
+                            Button { store.search = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                                .buttonStyle(.plain).help("Clear search").accessibilityLabel("Clear search")
+                        }
+                    }
                 }
             }
         }.padding(.horizontal, 26).padding(.vertical, 22)
@@ -139,9 +155,20 @@ struct WorkBoard: View {
                         Text("Select a row to review").font(.caption).foregroundStyle(.secondary)
                     }.padding(.horizontal, 24).padding(.vertical, 15)
                     if store.filtered.isEmpty {
-                        ContentUnavailableView(store.loading ? "Reading your history" : "No time in this view", systemImage: store.loading ? "clock" : "calendar",
-                                               description: Text(store.loading ? "Loading recorded project intervals from paneclock." : "Try All history, clear your search, or add time for a call or meeting."))
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        ContentUnavailableView {
+                            Label(store.loading ? "Reading your history" : "No time in this view", systemImage: store.loading ? "clock" : "calendar")
+                        } description: {
+                            Text(store.loading ? "Loading recorded project intervals from paneclock." : "Try All history, clear your search, or add time for a call or meeting.")
+                        } actions: {
+                            if !store.loading {
+                                HStack(spacing: 8) {
+                                    if !store.search.isEmpty { Button("Clear search") { store.search = "" } }
+                                    if store.client != nil { Button("Show all clients") { store.client = nil } }
+                                    if store.period != .all { Button("Show all history") { store.period = .all } }
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else { projectTable }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 if let selected = store.selected {
@@ -315,27 +342,56 @@ private struct WorkBillingSheet: View {
     @State private var hourly = ""
     @State private var currency = "INR"
     @State private var error: String?
+    @State private var initialized = false
+
+    private var allClients: [String] {
+        let saved = Set(store.clients)
+            .union(store.preferences.rates.keys)
+            .union(store.preferences.projects.values.compactMap(\.client))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return Array(Set(saved)).sorted()
+    }
+    private var currencies: [String] {
+        let base = ["INR", "USD", "EUR", "GBP", "AED", "CAD", "AUD"]
+        return base.contains(currency) ? base : [currency] + base
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             Text("Client & billing").font(.title2.weight(.semibold))
             Text(project.name).foregroundStyle(.secondary)
             Form {
                 TextField("Client", text: $client)
-                if !store.clients.isEmpty {
-                    Picker("Use existing client", selection: $client) {
-                        Text("Choose…").tag(client)
-                        ForEach(store.clients.filter { $0 != client }, id: \.self) { Text($0).tag($0) }
+                if !allClients.isEmpty {
+                    Picker("Use existing client", selection: Binding(
+                        get: { allClients.contains(client) ? client : "" },
+                        set: { picked in
+                            guard !picked.isEmpty else { return }
+                            client = picked
+                            if let rate = store.preferences.rates[picked] {
+                                hourly = "\(rate.hourly)"
+                                currency = rate.currency
+                            } else {
+                                hourly = ""
+                            }
+                        })) {
+                        Text("Choose…").tag("")
+                        ForEach(allClients, id: \.self) { Text($0).tag($0) }
                     }
                 }
                 Toggle("Mark this project billable", isOn: $billable)
                 TextField("Hourly rate", text: $hourly, prompt: Text("Not set"))
-                Picker("Currency", selection: $currency) { ForEach(["INR", "USD", "EUR", "GBP", "AED", "CAD", "AUD"], id: \.self) { Text($0).tag($0) } }
+                Picker("Currency", selection: $currency) { ForEach(currencies, id: \.self) { Text($0).tag($0) } }
             }.textFieldStyle(.roundedBorder)
             Text("The rate is shared by all projects assigned to this client. Changes apply to the entire report history. Leave the rate blank to keep it unset.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let error { Text(error).font(.callout).foregroundStyle(.orange) }
             HStack {
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") {
+                    if let error, store.error == error { store.error = nil }
+                    dismiss()
+                }.keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Save changes") {
                     if store.configure(project, client: client, billable: billable, hourly: hourly, currency: currency) { dismiss() }
@@ -343,8 +399,21 @@ private struct WorkBillingSheet: View {
                 }.keyboardShortcut(.defaultAction)
             }
         }.padding(28).frame(width: 450).background(Color(nsColor: .windowBackgroundColor))
-            .onAppear { client = project.client; billable = project.billable; hourly = project.rate.map { "\($0.hourly)" } ?? ""; currency = project.rate?.currency ?? "INR" }
-            .onChange(of: client) { _, next in hourly = store.preferences.rates[next].map { "\($0.hourly)" } ?? ""; currency = store.preferences.rates[next]?.currency ?? currency }
+            .onAppear {
+                client = project.client
+                billable = project.billable
+                hourly = project.rate.map { "\($0.hourly)" } ?? ""
+                currency = project.rate?.currency ?? "INR"
+                initialized = true
+            }
+            .onChange(of: client) { _, next in
+                guard initialized else { return }
+                let trimmed = next.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let rate = store.preferences.rates[trimmed] {
+                    hourly = "\(rate.hourly)"
+                    currency = rate.currency
+                }
+            }
     }
 }
 
@@ -359,12 +428,22 @@ private struct WorkManualSheet: View {
     @State private var note = ""
     @State private var allowOverlap = false
     @State private var error: String?
+    private var allClients: [String] {
+        let saved = Set(store.clients)
+            .union(store.preferences.rates.keys)
+            .union(store.preferences.projects.values.compactMap(\.client))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return Array(Set(saved)).sorted()
+    }
     private var entry: WorkInterval {
         let selected = store.projects.first { $0.id == selectedID }
         return WorkInterval(start: start, end: end, seconds: end.timeIntervalSince(start),
                             project: selected?.name ?? project.trimmingCharacters(in: .whitespacesAndNewlines),
                             client: selected?.originalClient ?? client.trimmingCharacters(in: .whitespacesAndNewlines), note: note, manual: true)
     }
+    private var hasValidRange: Bool { end > start }
+    private var hasProjectName: Bool { !selectedID.isEmpty || !project.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             Text("Add time").font(.title2.weight(.semibold))
@@ -377,13 +456,26 @@ private struct WorkManualSheet: View {
                 if selectedID.isEmpty {
                     TextField("Project name", text: $project)
                     TextField("Client", text: $client, prompt: Text("Can be assigned later"))
+                    if !allClients.isEmpty {
+                        Picker("Use existing client", selection: Binding(
+                            get: { allClients.contains(client) ? client : "" },
+                            set: { if !$0.isEmpty { client = $0 } })) {
+                            Text("Choose…").tag("")
+                            ForEach(allClients, id: \.self) { Text($0).tag($0) }
+                        }
+                    }
                 }
                 DatePicker("Start (IST)", selection: $start, in: ...Date(), displayedComponents: [.date, .hourAndMinute])
                 DatePicker("End (IST)", selection: $end, in: ...Date(), displayedComponents: [.date, .hourAndMinute])
                 TextField("Description", text: $note, prompt: Text("e.g. Accounts review call"), axis: .vertical).lineLimit(2...4)
             }.textFieldStyle(.roundedBorder)
-            Text("Duration: \(WorkReport.hours(max(0, end.timeIntervalSince(start))))").font(.headline).monospacedDigit()
-            if start < end && store.overlaps(entry) {
+            HStack {
+                Text("Duration: \(WorkReport.hours(max(0, end.timeIntervalSince(start))))").font(.headline).monospacedDigit()
+                if !hasValidRange {
+                    Text("End must be after start").font(.callout).foregroundStyle(.orange)
+                }
+            }
+            if hasValidRange && store.overlaps(entry) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("This overlaps an existing interval. Adding it may count the same time twice.").font(.callout).foregroundStyle(.orange)
                     Toggle("I reviewed the overlap; include this time", isOn: $allowOverlap).font(.callout)
@@ -392,14 +484,23 @@ private struct WorkManualSheet: View {
             Text("Manual time follows the project’s billing setting. A new project starts non-billable.").font(.caption).foregroundStyle(.secondary)
             if let error { Text(error).foregroundStyle(.orange).font(.callout) }
             HStack {
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") {
+                    if let error, store.error == error { store.error = nil }
+                    dismiss()
+                }.keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Add time") {
                     if store.addManual(entry, allowOverlap: allowOverlap) { dismiss() } else { error = store.error }
-                }.keyboardShortcut(.defaultAction)
+                }.keyboardShortcut(.defaultAction).disabled(!hasValidRange || !hasProjectName)
             }
         }.padding(28).frame(width: 500).background(Color(nsColor: .windowBackgroundColor))
-            .onAppear { selectedID = store.selectedProject ?? "" }
+            .onAppear {
+                if let current = store.selectedProject, store.projects.contains(where: { $0.id == current }) {
+                    selectedID = current
+                } else {
+                    selectedID = ""
+                }
+            }
             .onChange(of: start) { _, _ in allowOverlap = false }
             .onChange(of: end) { _, _ in allowOverlap = false }
             .environment(\.timeZone, WorkReport.calendar.timeZone)

@@ -113,6 +113,23 @@ private func canvas(width: CGFloat = 745, island: CGSize = spacious) -> IslandLa
     #expect(!IslandSettingsHints.menuRoomNeedsAccessibility(settings, displayIsNotched: false, trusted: false))
 }
 
+@Test func nonNotchedCoversMenusOffOnlyTriggersOnNonNotchedDisplayWhenCoveringIsOff() {
+    var settings = IslandSettings()
+    settings.enabled = true
+    settings.coversMenus = false
+    #expect(IslandSettingsHints.nonNotchedCoversMenusOff(settings, displayIsNotched: false))
+    #expect(!IslandSettingsHints.nonNotchedCoversMenusOff(settings, displayIsNotched: true))
+    #expect(!IslandSettingsHints.nonNotchedCoversMenusOff(settings, displayIsNotched: nil))
+    settings.opening = .hidden
+    #expect(!IslandSettingsHints.nonNotchedCoversMenusOff(settings, displayIsNotched: false))
+    settings.opening = .click
+    settings.coversMenus = true
+    #expect(!IslandSettingsHints.nonNotchedCoversMenusOff(settings, displayIsNotched: false))
+    settings.coversMenus = false
+    settings.enabled = false
+    #expect(!IslandSettingsHints.nonNotchedCoversMenusOff(settings, displayIsNotched: false))
+}
+
 @Test func draggingASectionOntoAnotherTakesItsPlace() {
     let order: [IslandSectionID] = [.controls, .mixer, .music, .system]
     #expect(IslandSectionOrder.move(.system, onto: .mixer, in: order) == [.controls, .system, .mixer, .music])

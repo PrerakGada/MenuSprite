@@ -16,19 +16,22 @@ public enum AIUsageMetrics {
     public static let prefix = "ai."
 
     /// Windows with a catalog entry of their own. Model-scoped windows beyond these — Sonnet, Opus,
-    /// anything Anthropic adds later — arrive in the snapshot and are surfaced dynamically instead.
+    /// anything a provider adds later — arrive in the snapshot and are surfaced dynamically instead.
     public static let staticWindowIDs: [AIProvider: [String]] = [
         .claude: ["session", "weekly", "sonnet", "fable"],
-        .codex: ["session", "weekly", "spark", "sparkWeekly"]
+        .codex: ["session", "weekly", "spark", "sparkWeekly"],
+        .antigravity: ["session", "weekly", "thirdPartySession", "thirdPartyWeekly"]
     ]
 
     public static func ids(for provider: AIProvider) -> [String] {
         let base = "\(prefix)\(provider.rawValue)."
         let windows = (staticWindowIDs[provider] ?? []).map { base + $0 }
-        let shared = ["sessionReset", "weeklyReset", "account", "plan", "spendToday", "spend7d", "spend30d"].map { base + $0 }
+        let resets = ["sessionReset", "weeklyReset"].map { base + $0 }
+        let shared = resets + ["account", "plan", "spendToday", "spend7d", "spend30d"].map { base + $0 }
         switch provider {
-        case .claude: return windows + shared + [base + "extraUsage", base + "claudeCodeShare"]
+        case .claude: return windows + shared + [base + "extraUsage", base + "claudeCodeShare", base + "resets"]
         case .codex: return windows + shared + [base + "credits", base + "creditsValue", base + "resets"]
+        case .antigravity: return windows + resets
         }
     }
 
@@ -54,7 +57,7 @@ public enum AIUsageMetrics {
     public static func values(for provider: AIProvider, result: Result<UsageSnapshot, UsageError>,
                               spend: SpendSummary? = nil, now: Date) -> [String: AIUsageValue] {
         let base = "\(prefix)\(provider.rawValue)."
-        var values = spendValues(base: base, spend: spend)
+        var values = provider.supportsSpendEstimates ? spendValues(base: base, spend: spend) : [:]
 
         guard case .success(let snapshot) = result else {
             let text = errorText(result)
@@ -78,12 +81,12 @@ public enum AIUsageMetrics {
                                                      ? "Not reported for this account" : "No reset time reported")
             }
         }
-        values[base + "account"] = snapshot.accountEmail.map { .text($0) }
-            ?? .unavailable("This login does not name its account")
-        values[base + "plan"] = snapshot.plan.map { .text($0) } ?? .unavailable("Plan not reported")
 
         switch provider {
         case .claude:
+            values[base + "account"] = snapshot.accountEmail.map { .text($0) }
+                ?? .unavailable("This login does not name its account")
+            values[base + "plan"] = snapshot.plan.map { .text($0) } ?? .unavailable("Plan not reported")
             // A disabled extra-usage allowance is a real $0.00, not a missing value.
             values[base + "extraUsage"] = snapshot.extraUsage.map { .currency($0.usedDollars) }
                 ?? .unavailable("Extra usage not reported")
@@ -92,10 +95,15 @@ public enum AIUsageMetrics {
             values[base + "resets"] = snapshot.resetCredits.map { .count(Double($0.available)) }
                 ?? .unavailable("Banked resets not reported")
         case .codex:
+            values[base + "account"] = snapshot.accountEmail.map { .text($0) }
+                ?? .unavailable("This login does not name its account")
+            values[base + "plan"] = snapshot.plan.map { .text($0) } ?? .unavailable("Plan not reported")
             values[base + "credits"] = snapshot.creditsRemaining.map { .count($0) } ?? .unavailable("Credits not reported")
             values[base + "creditsValue"] = snapshot.creditDollars.map { .currency($0) } ?? .unavailable("Credits not reported")
             values[base + "resets"] = snapshot.resetCredits.map { .count(Double($0.available)) }
                 ?? .unavailable("Reset credits not reported")
+        case .antigravity:
+            break
         }
         return values
     }

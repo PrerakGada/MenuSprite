@@ -35,11 +35,31 @@ assert info['CFBundleShortVersionString']==version['version'] and info['CFBundle
 assert report['version']==version['version'] and report['build']==version['build']
 assert hashlib.sha256((app/'Contents/MacOS/MenuSprite').read_bytes()).hexdigest()==report['executableSHA256'], 'Validation is not for this exact binary'
 PY
-codesign --verify --strict -R '=anchor apple generic and identifier "in.prerakgada.MenuSprite" and certificate leaf[subject.OU] = "RC63N3VU27" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$app"
+codesign --verify --strict --deep -R '=anchor apple generic and identifier "in.prerakgada.MenuSprite" and certificate leaf[subject.OU] = "RC63N3VU27" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$app"
 xcrun stapler validate "$app"
 spctl --assess --type execute --verbose=2 "$app"
 "$repo_root/scripts/verify-power-helper.sh" "$app" --developer-id
+sparkle_path="$app/Contents/Frameworks/Sparkle.framework"
+[[ -d "$sparkle_path" && ! -e "$sparkle_path/Versions/B/XPCServices" && ! -e "$sparkle_path/XPCServices" ]] || {
+    echo 'Sparkle.framework is missing or still contains XPCServices.' >&2; exit 1
+}
+developer_id_any='=anchor apple generic and certificate leaf[subject.OU] = "RC63N3VU27" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
+for sparkle_part in "$sparkle_path/Versions/B/Autoupdate" "$sparkle_path/Versions/B/Updater.app" "$sparkle_path"; do
+    codesign --verify --strict -R "$developer_id_any" "$sparkle_part"
+    [[ "$(codesign --display --verbose=2 "$sparkle_part" 2>&1)" == *"flags="*"(runtime)"* ]] || {
+        echo "No hardened runtime on $sparkle_part." >&2; exit 1
+    }
+done
 python3 "$repo_root/scripts/generate-homebrew-cask.py" "$asset" "$release_root/menusprite.rb"
+appcast_path="$release_root/appcast.xml"
+sparkle_key="${MENUSPRITE_SPARKLE_KEY_FILE:-$HOME/.sparkle/menusprite_ed25519.key}"
+publish_appcast=false
+if [[ -f "$sparkle_key" ]]; then
+    python3 "$repo_root/scripts/generate-appcast.py" "$asset" "$appcast_path"
+    publish_appcast=true
+else
+    echo "Warning: Sparkle EdDSA key not found at $sparkle_key; skipping appcast.xml generation (set MENUSPRITE_SPARKLE_KEY_FILE to publish Sparkle updates)." >&2
+fi
 # This clone contains only public distribution metadata, never the source checkout.
 if ! gh repo view "$release_repo" --json name >/dev/null 2>&1; then
     gh repo create "$release_repo" --public --description 'MenuSprite macOS public-preview downloads'
@@ -61,9 +81,17 @@ else
     echo 'Release tag already exists. Inspect it before retrying; artifacts are immutable.' >&2; exit 1
 fi
 gh release edit "$tag" --repo "$release_repo" --draft=false --prerelease
-# Publish the tap only after the exact release archive is publicly downloadable.
+# Publish the tap and appcast only after the exact release archive is publicly downloadable.
 curl --fail --location --silent --show-error "https://github.com/$release_repo/releases/download/$tag/$(basename "$asset")" -o "$verify_root/download.zip"
 [[ "$(shasum -a 256 "$asset" | cut -d ' ' -f1)" == "$(shasum -a 256 "$verify_root/download.zip" | cut -d ' ' -f1)" ]] || { echo 'Public download checksum mismatch.' >&2; exit 1; }
+if $publish_appcast; then
+    cp "$appcast_path" "$metadata/appcast.xml"
+    git -C "$metadata" add appcast.xml
+    if ! git -C "$metadata" diff --cached --quiet; then
+        git -C "$metadata" -c user.email=58708396+PrerakGada@users.noreply.github.com commit -m "Publish Sparkle appcast for $tag"
+        git -C "$metadata" push origin HEAD:main
+    fi
+fi
 tap="$release_root/publish-tap"
 [[ -d "$tap/.git" ]] || gh repo clone "$tap_repo" "$tap"
 [[ -z "$(git -C "$tap" status --porcelain)" ]] || { echo 'Tap checkout has pending changes; review it first.' >&2; exit 1; }

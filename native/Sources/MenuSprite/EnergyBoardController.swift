@@ -70,11 +70,18 @@ final class EnergyBoardController: NSViewController {
         topUpButton = pill("Top Up", action: #selector(topUp), symbol: "plus.circle")
         controlsButton = pill("Controls", action: #selector(toggleControls), symbol: "slider.horizontal.3")
         controlsButton.toolTip = "Charge limit, sailing, keep awake, fans and every other power option"
+        let topClose = pill("", action: #selector(dismissPanel), symbol: "xmark")
+        topClose.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close Battery & Power")?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
+        topClose.toolTip = "Close (Esc)"
+        topClose.setAccessibilityLabel("Close Battery & Power")
+        topClose.setAccessibilityIdentifier("energy-close")
+        topClose.isHidden = embedded
         limitButton.setAccessibilityIdentifier("energy-limit")
         dischargeButton.setAccessibilityIdentifier("energy-discharge")
         topUpButton.setAccessibilityIdentifier("energy-top-up")
         controlsButton.setAccessibilityIdentifier("energy-controls")
-        for button in [limitButton!, dischargeButton!, topUpButton!, controlsButton!] { root.addSubview(button) }
+        for button in [limitButton!, dischargeButton!, topUpButton!, controlsButton!, topClose] { root.addSubview(button) }
         scroll = NSScrollView(); scroll.drawsBackground = false; scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true; scroll.borderType = .noBorder; scroll.horizontalScrollElasticity = .none
         scroll.contentView.postsBoundsChangedNotifications = true
@@ -88,17 +95,27 @@ final class EnergyBoardController: NSViewController {
         dismiss.isHidden = embedded
         for button in [spriteSettings, dismiss] { root.addSubview(button) }
         for v in root.subviews { v.translatesAutoresizingMaskIntoConstraints = false }
-        NSLayoutConstraint.activate([
-            // AlDente's row: the limit on the left, Discharge and Top Up pushed right, then Controls.
+        var constraints: [NSLayoutConstraint] = [
+            // AlDente's row: the limit on the left, Discharge and Top Up pushed right, then Controls (and × when standalone).
             limitButton.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14), limitButton.topAnchor.constraint(equalTo: root.topAnchor, constant: 12),
-            dischargeButton.leadingAnchor.constraint(greaterThanOrEqualTo: limitButton.trailingAnchor, constant: 8), dischargeButton.centerYAnchor.constraint(equalTo: limitButton.centerYAnchor),
-            topUpButton.leadingAnchor.constraint(equalTo: dischargeButton.trailingAnchor, constant: 8), topUpButton.centerYAnchor.constraint(equalTo: limitButton.centerYAnchor),
-            controlsButton.leadingAnchor.constraint(equalTo: topUpButton.trailingAnchor, constant: 8), controlsButton.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14), controlsButton.centerYAnchor.constraint(equalTo: limitButton.centerYAnchor),
+            dischargeButton.leadingAnchor.constraint(greaterThanOrEqualTo: limitButton.trailingAnchor, constant: 6), dischargeButton.centerYAnchor.constraint(equalTo: limitButton.centerYAnchor),
+            topUpButton.leadingAnchor.constraint(equalTo: dischargeButton.trailingAnchor, constant: 6), topUpButton.centerYAnchor.constraint(equalTo: limitButton.centerYAnchor),
+            controlsButton.leadingAnchor.constraint(equalTo: topUpButton.trailingAnchor, constant: 6), controlsButton.centerYAnchor.constraint(equalTo: limitButton.centerYAnchor),
             scroll.topAnchor.constraint(equalTo: root.topAnchor, constant: 52), scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             embedded ? scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor) : scroll.bottomAnchor.constraint(equalTo: dismiss.topAnchor, constant: -10),
             spriteSettings.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14), spriteSettings.centerYAnchor.constraint(equalTo: dismiss.centerYAnchor), spriteSettings.heightAnchor.constraint(equalTo: dismiss.heightAnchor),
             dismiss.widthAnchor.constraint(equalToConstant: 68), dismiss.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14), dismiss.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12), dismiss.heightAnchor.constraint(equalToConstant: 28)
-        ])
+        ]
+        if embedded {
+            constraints.append(controlsButton.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14))
+        } else {
+            constraints += [
+                topClose.leadingAnchor.constraint(equalTo: controlsButton.trailingAnchor, constant: 6),
+                topClose.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
+                topClose.centerYAnchor.constraint(equalTo: limitButton.centerYAnchor),
+            ]
+        }
+        NSLayoutConstraint.activate(constraints)
         rangeControl = NSSegmentedControl(labels: HistoryRange.allCases.map(\.title), trackingMode: .selectOne, target: self, action: #selector(changeRange))
         rangeControl.segmentDistribution = .fillEqually; rangeControl.controlSize = .regular; rangeControl.font = .systemFont(ofSize: 11)
         rangeControl.selectedSegment = HistoryRange.allCases.firstIndex(of: document.historyRange) ?? 0
@@ -282,6 +299,6 @@ private final class EnergyBackgroundView: NSView {
 private final class EnergyPillButton: NSButton {
     override var intrinsicContentSize: NSSize {
         let size = super.intrinsicContentSize
-        return NSSize(width: title.isEmpty && attributedTitle.length == 0 ? 30 : size.width + 26, height: 30)
+        return NSSize(width: title.isEmpty && attributedTitle.length == 0 ? 30 : size.width + 20, height: 30)
     }
 }

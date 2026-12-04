@@ -13,9 +13,11 @@ enum KeepAwakeRenderHarness {
         let directory = URL(fileURLWithPath: arguments[index + 1])
         NSApplication.shared.setActivationPolicy(.prohibited)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        PowerStore.offline = true; PowerStore.renderHelperOn = true
         let suite = "MenuSprite.KeepAwakeRender.\(UUID().uuidString)"
         let store = PowerStore(preferences: UserDefaults(suiteName: suite)!)
         store.jiggle = true
+        store.lidClosed = true
         for (name, appearance) in [("card-dark", NSAppearance.Name.darkAqua), ("card-light", .aqua)] {
             let host = NSHostingView(rootView: HubKeepAwakeCard(power: store, showAll: true).frame(width: 450).padding(12)
                 .background(Color(nsColor: .windowBackgroundColor)))

@@ -19,13 +19,27 @@ enum IslandActionAvailability {
 /// cannot be chosen.
 struct IslandAddButtonPopover: View {
     @ObservedObject var environment: IslandEnvironment
+    var dismiss: () -> Void = {}
     let add: (IslandFloatingAction) -> Void
     @State private var query = ""
     @FocusState private var searching: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Add button").font(.headline)
+            HStack {
+                Text("Add button").font(.headline)
+                Spacer()
+                Button(action: dismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Close")
+                .accessibilityLabel("Close")
+            }
             TextField("Find an action", text: $query)
                 .textFieldStyle(.roundedBorder)
                 .focused($searching)
@@ -57,7 +71,20 @@ struct IslandEditButtonPopover: View {
         let siblings = layout.buttons(on: button.side)
         let position = siblings.firstIndex(of: button) ?? 0
         return VStack(alignment: .leading, spacing: 12) {
-            Text("Edit button").font(.headline)
+            HStack {
+                Text("Edit button").font(.headline)
+                Spacer()
+                Button(action: dismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Close")
+                .accessibilityLabel("Close")
+            }
             field("Name") {
                 TextField(button.action.title, text: nameBinding(button)).textFieldStyle(.roundedBorder)
             }
@@ -72,8 +99,12 @@ struct IslandEditButtonPopover: View {
                 .frame(height: 24)
             }
             HStack {
-                Button("Move up") { settings.update { $0.floating.shift(buttonID, by: -1) } }.disabled(position == 0)
-                Button("Move down") { settings.update { $0.floating.shift(buttonID, by: 1) } }.disabled(position >= siblings.count - 1)
+                Button(button.side == .bottom ? "Move left" : "Move up") {
+                    settings.update { $0.floating.shift(buttonID, by: -1) }
+                }.disabled(position == 0)
+                Button(button.side == .bottom ? "Move right" : "Move down") {
+                    settings.update { $0.floating.shift(buttonID, by: 1) }
+                }.disabled(position >= siblings.count - 1)
             }
             field("Action") {
                 TextField("Find an action", text: $query).textFieldStyle(.roundedBorder)

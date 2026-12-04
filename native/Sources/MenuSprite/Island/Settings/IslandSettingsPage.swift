@@ -14,6 +14,9 @@ final class IslandSettingsPage {
     private let island: IslandController
     let model: IslandSettingsModel
     private var workspaceObservers: [NSObjectProtocol] = []
+    private var centerObservers: [NSObjectProtocol] = []
+    private var distributedObservers: [NSObjectProtocol] = []
+    private var trustRefreshTask: Task<Void, Never>?
 
     init(environment: IslandEnvironment, island: IslandController) {
         self.environment = environment
@@ -42,8 +45,14 @@ final class IslandSettingsPage {
 
     func closed() {
         model.windowVisible = false
+        trustRefreshTask?.cancel()
+        trustRefreshTask = nil
         workspaceObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         workspaceObservers = []
+        centerObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        centerObservers = []
+        distributedObservers.forEach { DistributedNotificationCenter.default().removeObserver($0) }
+        distributedObservers = []
     }
 
     // MARK: Read-only checks
@@ -55,13 +64,34 @@ final class IslandSettingsPage {
     }
 
     private func observeOtherIsland() {
-        guard workspaceObservers.isEmpty else { return }
-        let center = NSWorkspace.shared.notificationCenter
-        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
-            workspaceObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
-                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-                guard app?.bundleIdentifier == Self.otherIslandApp else { return }
-                MainActor.assumeIsolated { self?.refreshOtherIsland() }
+        if workspaceObservers.isEmpty {
+            let center = NSWorkspace.shared.notificationCenter
+            for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+                workspaceObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                    let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                    guard app?.bundleIdentifier == Self.otherIslandApp else { return }
+                    MainActor.assumeIsolated { self?.refreshOtherIsland() }
+                })
+            }
+        }
+        if centerObservers.isEmpty {
+            centerObservers.append(NotificationCenter.default.addObserver(
+                forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshChecks() }
+            })
+        }
+        if distributedObservers.isEmpty {
+            distributedObservers.append(DistributedNotificationCenter.default().addObserver(
+                forName: Notification.Name("com.apple.accessibility.api"), object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.trustRefreshTask?.cancel()
+                    self.trustRefreshTask = Task { @MainActor [weak self] in
+                        try? await Task.sleep(for: .milliseconds(350))
+                        guard !Task.isCancelled else { return }
+                        self?.refreshChecks()
+                    }
+                }
             })
         }
     }

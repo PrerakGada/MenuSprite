@@ -77,15 +77,11 @@ final class ToolsSection: IslandSection {
                                  close: { [weak self] in self?.closeFromUtility() }))
     }
 
-    /// Settings › Content › Tools: the same editor the island's "Customize tools" opens — remove, reorder,
-    /// add back, pin apps, record the two shortcuts — on the island's black so it reads the same.
+    /// Settings › Content › Tools: where Tools opens plus the same editor the island's "Customize tools"
+    /// opens — remove, reorder, add back, pin apps, record the two shortcuts — on the island's black.
     func options() -> AnyView? {
-        AnyView(ToolsEditView(model: model, preferences: model.preferences, columns: 4,
-                              chooseApps: { [weak self] in self?.model.chooseApps(above: .normal) })
-            .padding(14)
-            .frame(height: 380)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.black))
-            .environment(\.colorScheme, .dark))
+        AnyView(ToolsOptionsView(model: model, settings: environment.settingsStore,
+                                 chooseApps: { [weak self] in self?.model.chooseApps(above: .normal) }))
     }
 
     func headerAccessory(_ context: IslandPageContext) -> AnyView? {
@@ -300,5 +296,30 @@ final class ToolsSection: IslandSection {
             self?.environment.showSettings(nil)
         })
         return actions
+    }
+}
+
+/// Settings › Content › Tools: where Tools opens, then the black launcher editor.
+private struct ToolsOptionsView: View {
+    @ObservedObject var model: ToolsModel
+    @ObservedObject var settings: IslandSettingsStore
+    let chooseApps: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Picker("Where Tools opens", selection: Binding(
+                get: { settings.value.toolsInIsland },
+                set: { value in settings.update { $0.toolsInIsland = value } })) {
+                Text("Dynamic Island").tag(true)
+                Text("Separate window").tag(false)
+            }
+            .pickerStyle(.segmented)
+            .fixedSize()
+            ToolsEditView(model: model, preferences: model.preferences, columns: 4, chooseApps: chooseApps)
+                .padding(14)
+                .frame(height: 380)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.black))
+                .environment(\.colorScheme, .dark)
+        }
     }
 }

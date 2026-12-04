@@ -48,6 +48,13 @@ final class FeedbackWindowController: NSObject, NSWindowDelegate {
 
     var isOpen: Bool { window != nil }
 
+    /// Closes the feedback window if it is currently the key window (for Window → Close / ⌘W).
+    func closeIfKey() -> Bool {
+        guard let window, NSApp.keyWindow === window else { return false }
+        window.performClose(nil)
+        return true
+    }
+
     /// Opens the window with `kind` chosen, or brings the open one forward. An open window keeps what was
     /// typed; its kind only follows the new request while the message is still empty.
     func show(_ kind: FeedbackKind) {
@@ -97,8 +104,9 @@ final class FeedbackWindowController: NSObject, NSWindowDelegate {
     }
 }
 
-/// Handles ⌘W itself: the app's Close command only knows MenuSprite's main window and pop-ups.
+/// Handles ⌘W and Escape itself: the app's Close command only knows MenuSprite's main window and pop-ups.
 private final class FeedbackWindow: NSWindow {
+    override func cancelOperation(_ sender: Any?) { performClose(nil) }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
            event.charactersIgnoringModifiers?.lowercased() == "w" {
@@ -115,9 +123,9 @@ final class FeedbackFormModel: ObservableObject {
     enum Phase: Equatable { case editing, sending, sent }
 
     @Published var kind: FeedbackKind { didSet { if kind != oldValue { onKindChange?(kind) } } }
-    @Published var message = ""
-    @Published var name = ""
-    @Published var email = ""
+    @Published var message = "" { didSet { if message != oldValue, error != nil { error = nil } } }
+    @Published var name = "" { didSet { if name != oldValue, error != nil { error = nil } } }
+    @Published var email = "" { didSet { if email != oldValue, error != nil { error = nil } } }
     @Published private(set) var phase: Phase = .editing
     @Published private(set) var error: String?
     let context: FeedbackContext

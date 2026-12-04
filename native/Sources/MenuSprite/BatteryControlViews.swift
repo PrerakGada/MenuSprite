@@ -33,6 +33,9 @@ struct BatteryGauge: View {
     let onBattery: Bool
     /// When set, the limit line can be dragged; the value is applied on release.
     var setLimit: ((Int) -> Void)? = nil
+    /// Lowest selectable percentage and step increment (e.g. 80...100 in 5% steps when the helper is off).
+    var minLimit: Int = 21
+    var step: Int = 1
     @State private var dragging: Int?
 
     private var fill: Color {
@@ -41,43 +44,56 @@ struct BatteryGauge: View {
         return .secondary
     }
 
+    private func snapped(_ raw: Double) -> Int {
+        let step = max(1, self.step)
+        let rounded = Int((raw / Double(step)).rounded()) * step
+        return min(100, max(minLimit, rounded))
+    }
+
     var body: some View {
         GeometryReader { geometry in
             let width = geometry.size.width
             ZStack(alignment: .leading) {
                 Capsule().fill(Color(nsColor: .quaternaryLabelColor))
-                if let percent {
+                if let percent, width > 0 {
                     Capsule().fill(fill.opacity(0.85))
                         .frame(width: max(6, width * CGFloat(percent) / 100))
                 }
                 marker(at: dragging ?? limit, in: width, color: setLimit == nil ? .primary.opacity(0.55) : .accentColor)
                 if dragging == nil { marker(at: target, in: width, color: .accentColor) }
-                if let dragging {
+                if let dragging, width > 0 {
                     Text("\(dragging)%").font(.caption.bold()).monospacedDigit().foregroundStyle(.white)
                         .padding(.horizontal, 5).background(Capsule().fill(Color.accentColor))
-                        .offset(x: min(width - 40, width * CGFloat(dragging) / 100 + 4))
+                        .offset(x: max(0, min(width - 40, width * CGFloat(dragging) / 100 + 4)))
                 }
             }
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0).onChanged { value in
-                guard setLimit != nil else { return }
-                dragging = min(100, max(21, Int((value.location.x / width * 100).rounded())))
+                guard setLimit != nil, width > 0 else { return }
+                dragging = snapped(Double(value.location.x / width) * 100)
             }.onEnded { _ in
                 if let dragging { setLimit?(dragging) }
                 dragging = nil
             })
         }
         .frame(height: 16)
+        .help(setLimit != nil ? "Drag to set the charge limit" : "")
         .accessibilityElement()
         .accessibilityLabel("Battery level")
         .accessibilityValue(percent.map { "\($0) percent" } ?? "unknown")
+        .accessibilityAdjustableAction { direction in
+            guard let setLimit else { return }
+            let base = limit ?? 80
+            let delta = max(1, step) * (direction == .increment ? 1 : -1)
+            setLimit(snapped(Double(base + delta)))
+        }
     }
 
     @ViewBuilder
     private func marker(at value: Int?, in width: CGFloat, color: Color) -> some View {
-        if let value, (0...100).contains(value) {
+        if let value, (0...100).contains(value), width > 0 {
             Rectangle().fill(color).frame(width: 2, height: 16)
-                .offset(x: min(width - 2, width * CGFloat(value) / 100))
+                .offset(x: max(0, min(width - 2, width * CGFloat(value) / 100)))
         }
     }
 }

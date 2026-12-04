@@ -35,6 +35,7 @@ public actor SpendService: SpendEstimating {
     /// Returns what is already known and refreshes in the background. A first scan of a large history
     /// takes minutes, so this never makes the caller wait for one.
     public func summary(_ provider: AIProvider, force: Bool) async -> SpendSummary? {
+        guard provider.supportsSpendEstimates else { return nil }
         let aggregate = aggregates[provider]
         let age = aggregate.scannedAt.map { now().timeIntervalSince1970 - $0 }
         if force || age == nil || age! > refreshInterval { startScan(provider) }
@@ -46,6 +47,7 @@ public actor SpendService: SpendEstimating {
     /// What the last scan left in memory, per local day and model, without ever starting a scan. For
     /// surfaces that must not treat being opened as consent to read the logs.
     public func cachedHistory(_ provider: AIProvider) -> SpendHistory? {
+        guard provider.supportsSpendEstimates else { return nil }
         let aggregate = aggregates[provider]
         guard let scannedAt = aggregate.scannedAt else { return nil }
         let today = SpendLogScanner.dayNumber(now(), calendar: calendar) ?? 0

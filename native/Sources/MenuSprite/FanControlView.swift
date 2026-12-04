@@ -29,7 +29,8 @@ struct FanControlView: View {
     @State private var custom: Double = 60
     @State private var dragging = false
 
-    private var controllable: Bool { power.helperInstalled }
+    private var hasFans: Bool { !monitor.fans.isEmpty || PowerStore.offline }
+    private var controllable: Bool { power.helperInstalled && hasFans }
     private var lowest: Double { Double(FanPolicy.lowestPercent(monitor.fans)) }
 
     var body: some View {
@@ -58,11 +59,13 @@ struct FanControlView: View {
                 }
                 .monospacedDigit().frame(width: 58, alignment: .trailing)
             }
-            Text(power.fanStatus)
-                .font(.system(size: 11)).foregroundStyle(statusIsWarning ? .orange : .secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if let action = power.helperActionTitle, !power.helperInstalled || power.helperOutdated {
-                Button(action) { power.enableHelper() }.controlSize(.small)
+            if hasFans {
+                Text(power.fanStatus)
+                    .font(.system(size: 11)).foregroundStyle(statusIsWarning ? .orange : .secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let action = power.helperActionTitle, !power.helperInstalled || power.helperOutdated {
+                    Button(action) { power.enableHelper() }.controlSize(.small)
+                }
             }
         }
         .onAppear {
@@ -119,14 +122,16 @@ struct FanBoard: View {
     @ObservedObject var power: PowerStore
     let id: UUID
     let configure: () -> Void
+    var close: (() -> Void)? = nil
     private var config: SpriteConfiguration? { store.sprites.first { $0.id == id } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
+            HStack(spacing: 8) {
                 Label("Fans", systemImage: "fan").font(.headline)
                 Spacer()
                 Button("Configure…", action: configure).controlSize(.small)
+                if let close { BoardCloseButton(label: "Close Fans", action: close) }
             }
             FanControlView(power: power)
             if let config {
@@ -144,6 +149,7 @@ struct FanBoard: View {
             }
         }
         .padding(16).frame(width: 360)
+        .onExitCommand { close?() }
     }
 }
 

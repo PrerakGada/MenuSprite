@@ -17,6 +17,9 @@ final class PowerStore: ObservableObject {
     @Published var awakeTint: AwakeTint = .orange
     /// Start a default-length session whenever MenuSprite opens.
     @Published var awakeOnLaunch = false
+    /// Remember whether Keep Awake (and its remaining timer or automation rules) was active across
+    /// MenuSprite restarts, updates and Mac reboots, and restore it automatically on launch.
+    @Published var rememberAwake = true
     @Published var jiggle = false
     @Published var jiggleMinutes = 5
     /// Stop holding the Mac awake on battery below this percentage; 0 = never.
@@ -29,6 +32,12 @@ final class PowerStore: ObservableObject {
     @Published var autoAC = false
     @Published var autoDisplay = false
     @Published var appRules: [String:String] = [:]
+    /// "Keep going with the lid closed": while Keep Awake holds the Mac, the helper also disables
+    /// sleep, so closing the lid does not sleep it. Saved, and applied to every session, not a
+    /// one-off of its own (that one-off turned itself off; see `reconcileLid`).
+    @Published var lidClosed = false
+    /// With the lid shut and sleep disabled, turn the built-in display's brightness to zero.
+    @Published var dimOnLid = true
     @Published private(set) var awake = false
     @Published private(set) var awakeReason = "MenuSprite is allowing sleep"
     @Published private(set) var manualUntil: Date?
@@ -83,6 +92,12 @@ final class PowerStore: ObservableObject {
     /// unprivileged process even where the helper can see it. Once the helper has answered, its
     /// reading wins — the in-process read must never downgrade it back to "unsupported".
     private var helperCapability: (charge: Bool, discharge: Bool, text: String)?
+    private lazy var lidDimmer = LidDimmer(preferences: preferences)
+    /// The last automatic closed-lid request, so a refusal is retried at most once a minute.
+    private var lidAttemptAt: Date?
+    /// Keeps App Nap off while the helper expects heartbeats: a napping app's 20 s timer can stretch
+    /// past the helper's 65 s window, and the helper then hands sleep back with the lid shut.
+    private var heartbeatActivity: NSObjectProtocol?
     private var systemAssertion: IOPMAssertionID = 0
     private var displayAssertion: IOPMAssertionID = 0
     private var session = AwakeSession()
@@ -102,7 +117,9 @@ final class PowerStore: ObservableObject {
     private var refreshing = false
     /// Read again on every refresh: the person can turn the helper off in System Settings at any time.
     @Published private(set) var helperState = PowerHelperState.off
-    var helperInstalled: Bool { helperState == .on || helperState == .legacy }
+    var helperInstalled: Bool { helperState == .on || helperState == .legacy || Self.renderHelperOn }
+    /// Off-screen renders only (always with `offline`): draw the rows that need the helper.
+    static var renderHelperOn = false
     /// Why the helper is not available yet, in the words every surface uses; nil once it is.
     var helperReason: String? {
         switch helperState {
@@ -187,10 +204,13 @@ final class PowerStore: ObservableObject {
         helperState = PowerHelperInstall.state()
         adoptSystemLimitOnce()
         keepDisplay = preferences.bool(forKey:"power.keepDisplay")
+        lidClosed = preferences.bool(forKey:"power.lidClosed")
+        dimOnLid = preferences.object(forKey:"power.dimOnLid") as? Bool ?? true
         duration = preferences.object(forKey:"power.duration") as? Double ?? 0
         awakeIcon = preferences.string(forKey:"power.awakeIcon").flatMap(AwakeIcon.init(rawValue:)) ?? .menuSprite
         awakeTint = preferences.string(forKey:"power.awakeTint").flatMap(AwakeTint.init(rawValue:)) ?? .orange
         awakeOnLaunch = preferences.bool(forKey:"power.awakeOnLaunch")
+        rememberAwake = preferences.object(forKey:"power.rememberAwake") as? Bool ?? true
         jiggle = preferences.bool(forKey:"power.jiggle")
         jiggleMinutes = preferences.object(forKey:"power.jiggleMinutes") as? Int ?? 5
         batteryFloor = preferences.integer(forKey:"power.batteryFloor")
@@ -208,7 +228,7 @@ final class PowerStore: ObservableObject {
         for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification, NSWorkspace.didWakeNotification] {
             let isWake = name == NSWorkspace.didWakeNotification
             observers.append(center.addObserver(forName:name,object:nil,queue:.main) { [weak self] _ in MainActor.assumeIsolated {
-                if isWake { self?.session.wake() }; self?.event()
+                if isWake { self?.wokeUp() }; self?.event()
             } })
         }
         for (name, active) in [(NSWorkspace.sessionDidBecomeActiveNotification, true), (NSWorkspace.sessionDidResignActiveNotification, false)] {
@@ -321,9 +341,9 @@ final class PowerStore: ObservableObject {
     }
     func settingsChanged() {
         preferences.set(try? JSONEncoder().encode(band),forKey:"power.chargeBand")
-        for (key,value) in [("keepDisplay",keepDisplay),("acOnly",acOnly),("pauseWhenLocked",pauseWhenLocked),("autoAC",autoAC),("autoDisplay",autoDisplay)] { preferences.set(value,forKey:"power.\(key)") }
+        for (key,value) in [("keepDisplay",keepDisplay),("lidClosed",lidClosed),("dimOnLid",dimOnLid),("acOnly",acOnly),("pauseWhenLocked",pauseWhenLocked),("autoAC",autoAC),("autoDisplay",autoDisplay)] { preferences.set(value,forKey:"power.\(key)") }
         preferences.set(appRules,forKey:"power.appRules")
-        for (key,value) in [("awakeOnLaunch",awakeOnLaunch),("jiggle",jiggle)] { preferences.set(value,forKey:"power.\(key)") }
+        for (key,value) in [("awakeOnLaunch",awakeOnLaunch),("rememberAwake",rememberAwake),("jiggle",jiggle)] { preferences.set(value,forKey:"power.\(key)") }
         preferences.set(duration,forKey:"power.duration"); preferences.set(jiggleMinutes,forKey:"power.jiggleMinutes")
         preferences.set(batteryFloor,forKey:"power.batteryFloor")
         preferences.set(awakeIcon.rawValue,forKey:"power.awakeIcon"); preferences.set(awakeTint.rawValue,forKey:"power.awakeTint")
@@ -331,12 +351,44 @@ final class PowerStore: ObservableObject {
         preferences.set(awakeShortcut.flatMap { try? JSONEncoder().encode($0) },forKey:"power.awakeShortcut")
         reconcileAwake()
     }
-    /// Called once the app is running for real (not in validation modes): the global shortcut and
-    /// the optional start-on-open session.
+    /// Called once the app is running for real (not in validation modes): the global shortcut,
+    /// restoring a Keep Awake session that was active before a restart/reboot, and the optional
+    /// start-on-open session.
     func startKeepAwakeServices() {
         history.start(); powerHistory.start()
         applyAwakeShortcut()
+        if rememberAwake {
+            restoreSavedAwakeState()
+        }
         if awakeOnLaunch && !awake { startAwake() }
+        // A brightness still owed from a lid closed before a quit or crash comes back once it opens.
+        lidDimmer.update(active: false)
+    }
+    /// Restores a Keep Awake session (and active automation rules) saved before a MenuSprite restart
+    /// or Mac reboot. Expired timed sessions are cleared rather than restarted.
+    private func restoreSavedAwakeState() {
+        var restored = false
+        if let data = preferences.data(forKey: "power.awakeState"),
+           let saved = try? JSONDecoder().decode(AwakePersistence.self, from: data) {
+            if session.restore(saved) {
+                manualUntil = session.deadline
+                lidAttemptAt = nil
+                scheduleExpiry()
+                restored = true
+            } else {
+                saveAwakeState()
+            }
+        }
+        if hasRules && preferences.bool(forKey: "power.automationActive") {
+            automationPaused = false
+            restored = true
+        }
+        if restored { reconcileAwake() }
+    }
+    private func saveAwakeState() {
+        if let data = try? JSONEncoder().encode(session.persistence) {
+            preferences.set(data, forKey: "power.awakeState")
+        }
     }
     /// Registers the saved shortcut; false when another app already owns that combination.
     @discardableResult func applyAwakeShortcut() -> Bool {
@@ -346,32 +398,49 @@ final class PowerStore: ObservableObject {
     /// Starts a session of the given length (the saved default when nil).
     func startAwake(for seconds: Double? = nil) {
         session.start(duration: seconds ?? duration); manualUntil = session.deadline
-        expiry?.cancel()
-        if let end = manualUntil {
-            let item = DispatchWorkItem { [weak self] in
-                MainActor.assumeIsolated { self?.expireManualSession() }
-            }
-            expiry = item; DispatchQueue.main.asyncAfter(deadline:.now()+end.timeIntervalSinceNow,execute:item)
-        }
+        saveAwakeState()
+        lidAttemptAt = nil
+        scheduleExpiry()
         reconcileAwake()
+    }
+    /// The timer for a timed session, by the wall clock: `DispatchTime` stops while the Mac sleeps.
+    private func scheduleExpiry() {
+        expiry?.cancel(); expiry = nil
+        guard let end = manualUntil else { return }
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.expireManualSession() }
+        }
+        expiry = item; DispatchQueue.main.asyncAfter(deadline:.now()+max(0,end.timeIntervalSinceNow),execute:item)
+    }
+    /// A sleep pauses Keep Awake; it no longer ends it. Before 27 Nov any sleep (a lid closed without
+    /// closed-lid mode, the Apple menu's Sleep) cancelled the session, so it was found off after waking.
+    private func wokeUp() {
+        session.wake(); session.expire()
+        if session.manual { scheduleExpiry() } else { manualUntil = nil; expiry?.cancel(); expiry = nil; saveAwakeState() }
+        lidAttemptAt = nil
     }
     func stopAwake() {
         session.cancelManual(); manualUntil = nil; expiry?.cancel(); expiry = nil
-        automationPaused = true; releaseAssertions(); awakeReason = "MenuSprite is allowing sleep · automation paused"
+        saveAwakeState()
+        automationPaused = true
+        preferences.set(false, forKey: "power.automationActive")
+        releaseAssertions(); awakeReason = "MenuSprite is allowing sleep · automation paused"
     }
     private func expireManualSession() {
         session.cancelManual(); manualUntil = nil; expiry = nil
+        saveAwakeState()
         reconcileAwake()
     }
     func handleSleep() {
         powerHistory.flush()
-        expiry?.cancel(); expiry = nil; session.sleep(); manualUntil = nil; releaseAssertions()
+        // The session (and its end time) stays: `wokeUp` resumes it or ends it if its time passed.
+        expiry?.cancel(); expiry = nil; session.sleep(); releaseAssertions()
         if snapshot.mode != .off || snapshot.lidActive { send(.init(.stopAll)) }
     }
     func setSessionActive(_ active: Bool) { session.sessionActive = active; reconcileAwake() }
-    func resumeAfterSleep() { session.wake(); event() }
-    func pauseRules() { automationPaused = true; reconcileAwake() }
-    func resumeRules() { automationPaused = false; reconcileAwake() }
+    func resumeAfterSleep() { wokeUp(); event() }
+    func pauseRules() { automationPaused = true; preferences.set(false, forKey: "power.automationActive"); reconcileAwake() }
+    func resumeRules() { automationPaused = false; preferences.set(true, forKey: "power.automationActive"); reconcileAwake() }
     func addAppRule() {
         let panel = NSOpenPanel(); panel.allowedContentTypes = [.application]; panel.directoryURL = URL(fileURLWithPath:"/Applications"); panel.canChooseDirectories = false
         guard panel.runModal() == .OK, let url = panel.url, let bundle = Bundle(url:url), let id = bundle.bundleIdentifier else { return }
@@ -406,7 +475,7 @@ final class PowerStore: ObservableObject {
             if keepDisplay && displayAssertion == 0 { displayAssertion = try createAssertion(kIOPMAssertionTypePreventUserIdleDisplaySleep,"MenuSprite — keep display awake") }
             if !keepDisplay && displayAssertion != 0 { IOPMAssertionRelease(displayAssertion); displayAssertion = 0 }
             awake = true; awakeReason = reasons.joined(separator:" · ")
-            updateJiggle()
+            updateJiggle(); reconcileLid()
         } catch { releaseAssertions(); notice = error.localizedDescription; awakeReason = "Keep-awake could not start" }
     }
     private func createAssertion(_ type: String, _ reason: String) throws -> IOPMAssertionID {
@@ -418,7 +487,46 @@ final class PowerStore: ObservableObject {
     private func releaseAssertions() {
         for id in assertionIDs { IOPMAssertionRelease(id) }
         systemAssertion = 0; displayAssertion = 0; awake = false
-        updateJiggle()
+        updateJiggle(); reconcileLid()
+    }
+    /// Closed-lid mode follows Keep Awake: held while the Mac is kept awake and the setting is on,
+    /// handed back the moment Keep Awake stops, pauses or the battery floor is reached.
+    private func reconcileLid() {
+        guard !Self.offline, helperInstalled, !session.sleeping else { lidDimmer.update(active: false); return }
+        let want = awake && lidClosed
+        if want && !snapshot.lidActive && !busy {
+            if Date().timeIntervalSince(lidAttemptAt ?? .distantPast) > 60 {
+                lidAttemptAt = Date()
+                send(.init(.startLid, duration: 0), quiet: true)
+            }
+        } else if !want && snapshot.lidActive && !busy {
+            send(.init(.stopLid), quiet: true)
+        }
+        lidDimmer.update(active: want && snapshot.lidActive && dimOnLid)
+    }
+    func setLidClosed(_ on: Bool) { lidClosed = on; lidAttemptAt = nil; settingsChanged() }
+    /// True when macOS reports `SleepDisabled 1` and MenuSprite is not the one holding it.
+    var externalSleepDisabled: Bool { snapshot.sleepDisabled == true && !snapshot.lidActive }
+    /// Names a known running sleep-disabling utility if one is open; nil when none is running
+    /// (typically a stale `pmset disablesleep 1` left behind by a deleted app).
+    var runningSleepDisabler: String? {
+        let known = ["vorssaint", "amphetamine", "aldente", "caffeine", "insomniax", "wimoweh", "keepingyouawake", "lungo"]
+        return NSWorkspace.shared.runningApplications.first { app in
+            let id = (app.bundleIdentifier ?? "").lowercased()
+            let name = (app.localizedName ?? "").lowercased()
+            return known.contains { id.contains($0) || name.contains($0) }
+        }?.localizedName
+    }
+    /// Explicit user-confirmed reset of an external `pmset disablesleep 1` (e.g. left behind after
+    /// deleting another utility). Never called automatically; if Keep Awake + closed-lid mode are
+    /// on, `reconcileLid()` cleanly claims it once macOS confirms sleep is re-enabled.
+    func resetExternalSleepDisable() {
+        guard helperInstalled else {
+            notice = "Turn on power controls first to reset system sleep."
+            NSSound.beep(); return
+        }
+        lidAttemptAt = nil
+        send(.init(.clearExternalSleepDisable))
     }
     /// One repeating timer while awake with "Move pointer slightly" on; none otherwise.
     private func updateJiggle() {
@@ -779,8 +887,6 @@ final class PowerStore: ObservableObject {
     }
     /// The user turning the limit off in the menu, as opposed to a sleep or unplug stopping it.
     func stopSaver() { setSaver(false) }
-    func startLid() { send(.init(.startLid,duration:duration > 0 ? duration : 86400)) }
-    func stopLid() { send(.init(.stopLid)) }
     private func connected() -> NSXPCConnection {
         if let connection { return connection }
         let c = NSXPCConnection(machServiceName:PowerIdentity.service,options:.privileged)
@@ -797,7 +903,7 @@ final class PowerStore: ObservableObject {
     }
     /// Set by the off-screen render harnesses: nothing may reach the helper (a saved fan speed would apply).
     static var offline = false
-    private func send(_ request: PowerRequest) {
+    private func send(_ request: PowerRequest, quiet: Bool = false) {
         guard !Self.offline else { return }
         guard helperInstalled else { return }
         guard !refreshing || request.action != .status else { return }
@@ -806,7 +912,7 @@ final class PowerStore: ObservableObject {
         request.ledDraining = ledShowsDrain
         request.fans = fanTarget
         let wroteLimit = request.action == .chargeLimit
-        let switchedLowPower = request.action == .lowPower || request.action == .fans
+        let switchedLowPower = request.action == .lowPower || request.action == .fans || request.action == .clearExternalSleepDisable
         let isCommand = request.action != .status && request.action != .heartbeat
         if isCommand {
             // A limit asked for mid-command is not dropped: the latest target is re-applied
@@ -832,26 +938,38 @@ final class PowerStore: ObservableObject {
                 DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.reconcileLimit(force: true) } }
             }
             guard let response = try? JSONDecoder().decode(PowerSnapshot.self,from:data) else { self.notice = "Invalid helper response"; return }
+            let lidChanged = response.lidActive != self.snapshot.lidActive
             self.snapshot = response; self.helperStatus = "Connected · signed MenuSprite helper"
+            if lidChanged || (self.awake && self.lidClosed && !response.lidActive) {
+                DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.reconcileLid() } }
+            }
             self.helperCapability = (response.chargeSupported, response.dischargeSupported, response.capability)
             // A helper older than this build rejects commands it does not know.
             if switchedLowPower { self.helperOutdated = response.error == "Invalid request" }
             self.notice = response.error == "Invalid request" && isCommand
                 ? Self.outdatedText
                 : response.error
-            if isCommand, response.error != nil { NSSound.beep() }
+            if isCommand, !quiet, response.error != nil { NSSound.beep() }
             if response.mode != .off || response.lidActive || response.ledControl == true || response.fanTarget?.isManual == true {
                 if self.heartbeat == nil {
                     self.heartbeat = Timer.scheduledTimer(withTimeInterval:20,repeats:true) { [weak self] _ in MainActor.assumeIsolated { self?.send(.init(.heartbeat)) } }
                     self.heartbeat?.tolerance = 2
                 }
+                if self.heartbeatActivity == nil {
+                    self.heartbeatActivity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "MenuSprite power controls are holding a setting")
+                }
             } else {
                 self.heartbeat?.invalidate(); self.heartbeat = nil
+                self.endHeartbeatActivity()
                 self.resumeSaverIfPossible()
                 if wroteLimit { self.readLimitState() }
                 if !self.saverEnabled || self.snapshot.mode != .off || self.usesSystemLimit { self.disconnectIfIdle() }
             }
         }}
+    }
+    private func endHeartbeatActivity() {
+        if let heartbeatActivity { ProcessInfo.processInfo.endActivity(heartbeatActivity) }
+        heartbeatActivity = nil
     }
     private func disconnectIfIdle() {
         if !pageOpen && snapshot.mode == .off && !snapshot.lidActive && !ledControl && !fanTarget.isManual { connection?.invalidate(); connection = nil; snapshot.helperConnected = false }
@@ -913,7 +1031,7 @@ final class PowerStore: ObservableObject {
     /// Hands everything back and unregisters. The saved choices stay for the next time it is turned on.
     func disableHelper() {
         guard helperState == .on || helperState == .needsApproval else { return }
-        heartbeat?.invalidate(); heartbeat = nil
+        heartbeat?.invalidate(); heartbeat = nil; endHeartbeatActivity()
         connection?.invalidate(); connection = nil; snapshot.helperConnected = false
         // The helper hands the fans back when it goes; a saved manual speed must not return by itself
         // the next time power controls are turned on.
@@ -927,7 +1045,7 @@ final class PowerStore: ObservableObject {
     }
     func shutdown() {
         powerHistory.flush()
-        expiry?.cancel(); heartbeat?.invalidate(); releaseAssertions()
+        expiry?.cancel(); heartbeat?.invalidate(); endHeartbeatActivity(); releaseAssertions(); lidDimmer.stop()
         // Invalidating the sole authenticated connection tells the helper to restore.
         connection?.invalidate(); connection = nil
         if let powerSource { CFRunLoopRemoveSource(CFRunLoopGetMain(),powerSource,.defaultMode) }

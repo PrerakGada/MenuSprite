@@ -42,7 +42,7 @@ public struct IslandSystemCard: Codable, Sendable, Hashable, Identifiable {
         self.barShowsRemainder = barShowsRemainder
     }
 
-    static func clean(_ title: String) -> String {
+    public static func clean(_ title: String) -> String {
         let line = title.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespaces)
         return String(line.prefix(32)).trimmingCharacters(in: .whitespaces)
     }

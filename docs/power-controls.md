@@ -27,7 +27,7 @@ locked. Automatic rules cover power connected, an external display connected,
 and chosen running applications. Stop also pauses rules so they cannot immediately
 restart the session. Saved rules need Resume after relaunch. This uses owned native
 IOPM idle-system/display assertions. Explicit Sleep and lid closure follow macOS
-rules unless the separate closed-lid mode is active.
+rules unless closed-lid mode is on; a sleep pauses Keep Awake and it resumes on wake.
 
 **Keep Awake options (29 Sep, Vorssaint-parity, built from its UI and saved settings only).** The hub's
 Tools card holds everything: the switch, then Options — the **active icon** the brand item swaps to while
@@ -50,14 +50,47 @@ load. Controls stop on unplug, system sleep, app exit, connection loss or critic
 thermal state. They do not resume automatically after sleep/relaunch. This means
 this version does not maintain a charge limit while the Mac sleeps.
 
-**Closed-lid mode** uses the same root-controlled `pmset disablesleep` approach as
-Vorssaint. It disables system sleep broadly, not just the lid trigger. Requires AC,
-known battery above 20%, and a duration up to 24 hours. It restores its setting on
-Stop, timeout, unplug, critical thermal state or lost app connection. It refuses
-to start if system sleep is already disabled. Keep the Mac ventilated. External
-display continuity depends on the Mac/display configuration and needs physical
-validation. Pause-while-locked and display toggles apply to ordinary keep-awake;
-the stronger closed-lid mode is separate.
+**Closed-lid mode** (rebuilt 27 Nov 2026) uses root-controlled `pmset disablesleep`, which
+disables system sleep broadly, not just the lid trigger. It is a saved setting of Keep Awake
+(`power.lidClosed`), not a session of its own: whenever Keep Awake holds the Mac (manual or a
+rule) and the setting is on, the app asks the helper to disable sleep (`startLid`, duration 0 =
+until the app stops it); it is handed back the moment Keep Awake ends, pauses (lock, battery
+floor, AC-only) or MenuSprite quits, and the helper still restores on a missed heartbeat (65 s),
+critical heat, a real sleep, and on battery at 5% or less. It works on battery (prefer the
+charger). Asking again while held is not an error. It refuses to start if sleep is already
+disabled by someone else. While the helper expects heartbeats the app holds a
+`userInitiatedAllowingIdleSystemSleep` activity so App Nap cannot stretch the 20 s heartbeat.
+
+**Why it was rebuilt (Prerak, 27 Nov: "randomly gets off", lid closed slept the Mac):** the old
+mode needed AC and >20% to start, stopped on any unplug (or an unreadable cable state), after the
+keep-awake duration capped at 24 h, on any sleep, and was off after every launch; and any sleep
+cancelled Keep Awake itself (`AwakeSession.sleep` cleared the session), so it was found off after
+waking. pmset's log shows 26 Nov 17:45: Keep Awake on, on battery, lid closed → Clamshell Sleep.
+Now a sleep only pauses the session; a timed one ends on wake if its time passed.
+
+**Dim the display to zero** (`power.dimOnLid`, default on; `LidDimmer`): with sleep disabled
+macOS keeps the built-in panel lit under a closed lid. While closed-lid mode holds, the app reads
+`AppleClamshellState` every 2 s; on close it saves the built-in display's DisplayServices
+brightness (`power.lidSavedBrightness`) and sets 0, on open it restores it. A level still owed
+after a quit or sleep is restored the next time the lid is seen open.
+
+**Remembering Keep Awake across restarts and reboots (3 Dec 2026):** `power.rememberAwake` (default
+on) persists active manual Keep Awake state (`power.awakeState`, indefinite or timed deadline) and
+active automation rules (`power.automationActive`). Turning Keep Awake off or letting a timer expire
+clears it; quitting MenuSprite, updating it, or restarting the Mac leaves it saved so the next launch
+restores Keep Awake (and re-engages closed-lid mode if `power.lidClosed` is on) without restarting
+expired timed sessions.
+
+**External `pmset disablesleep 1` recovery (3 Dec 2026):** MenuSprite still never silently takes over
+when macOS reports `SleepDisabled 1` outside MenuSprite (`startLid` refuses). When that state is
+detected — such as a leftover setting from a deleted utility — both Hub → Tools → Keep awake and
+Power Controls → Lid closed explain whether another sleep utility is running and offer an explicit
+user-confirmed **Restore normal sleep** / **Reset & take over** button (`clearExternalSleepDisable`
+→ `pmset disablesleep 0`), after which normal sleep resumes or MenuSprite cleanly claims closed-lid
+mode.
+
+Not yet seen on hardware: a physical lid close/open on the new build, the dim, and the 5% stop.
+Keep the Mac ventilated. External display continuity depends on the Mac/display configuration.
 
 ## Administrator helper and coexistence
 

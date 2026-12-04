@@ -16,6 +16,7 @@ own CLIs ask for their limit screens, which is also exactly what OpenUsage 0.7.1
 | --- | --- | --- | --- |
 | Claude | Keychain item `Claude Code-credentials` (account `$USER`), email from `~/.claude.json` `oauthAccount` | `GET https://api.anthropic.com/api/oauth/usage` with `anthropic-beta: oauth-2025-04-20` | `five_hour` → Session, `seven_day` → Weekly, **every `limits[]` `weekly_scoped` entry** → a window named after its model, superseding the legacy `seven_day_<model>` key; `spend` → extra usage in dollars (falling back to `extra_usage`); `seven_day_breakdown` → the week's split across surfaces |
 | Codex | `~/.codex/auth.json` (email and account ID from its id token) | `GET https://chatgpt.com/backend-api/wham/usage` with `ChatGPT-Account-Id` | `rate_limit` windows classified by `limit_window_seconds` (18 000 → 5-hour, 604 800 → weekly), slot order only as a fallback; header percentages as a fallback; `plan_type`; `additional_rate_limits` → Spark windows; `credits.balance` → credits and their value at Codex's own 4¢ each; reset credits from `wham/rate-limit-reset-credits` |
+| Antigravity | Managed by `agy` CLI (read-only; MenuSprite never reads Antigravity credentials) | `agy usage --json` | `gemini-5h` → 5-hour (`session`), `gemini-weekly` → Weekly (`weekly`), `3p-5h` / `3p-weekly` → Claude & GPT (`thirdPartySession` / `thirdPartyWeekly`), with `remaining_fraction` converted to percent used and epoch-zero (`1970-01-01T00:00:00Z`) reset times treated as inactive (`nil`) |
 
 Keychain reads use the Security framework with UI disabled; they never prompt.
 
@@ -26,7 +27,7 @@ Keychain reads use the Security framework with UI disabled; they never prompt.
 | `ai.claude.session` / `ai.claude.weekly` | Claude 5-hour / weekly limit used | percent |
 | `ai.claude.sonnet` / `ai.claude.fable` | Claude weekly Sonnet / Fable limit used | percent |
 | `ai.claude.sessionReset` / `ai.claude.weeklyReset` | Time until those windows reset | seconds |
-| `ai.claude.account` / `ai.claude.plan` | Signed-in email / plan (e.g. Max 20x) | text |
+| `ai.claude.account` / `ai.claude.plan` | Signed-in email / plan (e.g. Ultra, Max 20x) | text |
 | `ai.codex.session` / `ai.codex.weekly` | Codex 5-hour / weekly limit used | percent |
 | `ai.codex.sessionReset` / `ai.codex.weeklyReset` | Time until those windows reset | seconds |
 | `ai.codex.account` / `ai.codex.plan` | Signed-in email / plan (e.g. Pro 20x) | text |
@@ -35,6 +36,9 @@ Keychain reads use the Security framework with UI disabled; they never prompt.
 | `ai.codex.credits` / `ai.codex.creditsValue` | Flex credits left, and their value at 4¢ each | count / dollars |
 | `ai.codex.resets` | Rate-limit reset credits available | count |
 | `ai.codex.spark` / `ai.codex.sparkWeekly` | Model-specific Spark limits | percent |
+| `ai.antigravity.session` / `ai.antigravity.weekly` | Antigravity Gemini 5-hour / weekly limit used | percent |
+| `ai.antigravity.sessionReset` / `ai.antigravity.weeklyReset` | Time until Antigravity 5-hour / weekly windows reset | seconds |
+| `ai.antigravity.thirdPartySession` / `ai.antigravity.thirdPartyWeekly` | Antigravity Claude & GPT 5-hour / weekly limit used | percent |
 | `ai.claude.spend*` / `ai.codex.spend*` | Estimated spend today / 7 days / 30 days | dollars |
 
 A model-scoped limit the catalog never heard of — a new weekly Sonnet or Opus allowance — becomes a
@@ -138,6 +142,15 @@ suffix colors together, white bold usage numbers and restored normal-weight othe
   lifetime). The network is used at most once per **refresh interval** per login — 5
   minutes unless changed; shorter sprite intervals only re-render cached values and the
   reset countdowns.
+- **The menu bar wakes when the live figures go stale** (27 Nov): after each pass it sleeps until
+  `UsageService.nextLiveRefreshDate` (+0.5 s, at least 5 s, at most the old period). Before, it
+  re-checked every 30 s on its own clock beside the 60 s refresh, so a new figure took up to 90 s
+  to show; now at most the refresh interval plus about a second.
+- **The plan's name comes from Anthropic's profile** (27 Nov; `ClaudeProfileAPI.planName`,
+  `organization.plan_display_name`, asked at most every 6 h per account, best effort). The login's
+  `subscriptionType`/`rateLimitTier` are written at sign-in and do not name newer plans: an Ultra
+  login still read `max` / `default_claude_max_20x` (profile: `organization_type claude_max`,
+  `plan_display_name "Ultra"`). They remain the fallback. Ultra reports no 5-hour session window.
 - **Which account the live login is** (29 September): `UsageService` names the CLI's login by an
   identical saved copy first (token fingerprint, the switcher's rule) and by `~/.claude.json` only when
   no copy matches (Claude Code rotated its tokens) by Anthropic's `oauth/profile` answer, cached by

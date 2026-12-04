@@ -47,6 +47,7 @@ final class FloatingToolWindow {
     private var panel: FloatingToolPanel?
     private var monitors: [Any] = []
     private var observers: [NSObjectProtocol] = []
+    private var workspaceObservers: [NSObjectProtocol] = []
     private var savedFrame: NSRect?
 
     /// Read at click time: true while pinned or while a dialog of the tool is up.
@@ -136,6 +137,20 @@ final class FloatingToolWindow {
         observers.append(center.addObserver(forName: NSWindow.didResignKeyNotification, object: panel, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.keyState.isKey = false }
         })
+        workspaceObservers.append(NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            let pid = app?.processIdentifier
+            let bundle = app?.bundleIdentifier
+            MainActor.assumeIsolated {
+                guard let self, let panel = self.panel, panel.isVisible else { return }
+                guard pid != ProcessInfo.processInfo.processIdentifier,
+                      bundle != "com.apple.AccessibilityVisualsAgent",
+                      !PanelInteraction.isSuspended,
+                      !self.keepsOpen() else { return }
+                self.close()
+            }
+        })
     }
 
     private func removeMonitors() {
@@ -143,6 +158,8 @@ final class FloatingToolWindow {
         monitors = []
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
+        workspaceObservers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
+        workspaceObservers = []
     }
 
     private func outsideClick(at point: NSPoint, window: NSWindow?) {
@@ -151,7 +168,7 @@ final class FloatingToolWindow {
         if let window, window !== panel, window.level == IslandToolDialogs.level || window is NSSavePanel || window.isSheet { return }
         if window === panel || panel.frame.insetBy(dx: -2, dy: -2).contains(point) { return }
         if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.AccessibilityVisualsAgent" { return }
-        if keepsOpen() { return }
+        if PanelInteraction.isSuspended || keepsOpen() { return }
         close()
     }
 }

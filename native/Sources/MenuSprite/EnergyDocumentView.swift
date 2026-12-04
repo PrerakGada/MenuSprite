@@ -299,6 +299,9 @@ final class EnergyDocumentView: NSView {
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         if issueOffersHelper, issueRect.contains(point) { power.enableHelper(); return }
+        if enabled, let item = processRows.first(where: { !$0.row.members.isEmpty && NSRect(x: 12, y: $0.y, width: bounds.width - 24, height: $0.height).contains(point) }) {
+            processes.toggle(item.row.id); return
+        }
         guard limitDraggable, batteryBar.insetBy(dx: -6, dy: -6).contains(point) else { super.mouseDown(with: event); return }
         draggingLimit = limit(atX: point.x); needsDisplay = true
     }

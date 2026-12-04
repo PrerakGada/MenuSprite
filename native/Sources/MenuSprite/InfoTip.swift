@@ -17,8 +17,21 @@ struct InfoTip: View {
         .accessibilityLabel("More information")
         .accessibilityHint(text)
         .popover(isPresented: $open, arrowEdge: .bottom) {
-            Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
-                .frame(width: 300, alignment: .leading).padding(14)
+            HStack(alignment: .top, spacing: 10) {
+                Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button { open = false } label: {
+                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
+                .help("Close")
+                .accessibilityLabel("Close")
+            }
+            .frame(width: 310, alignment: .leading)
+            .padding(14)
         }
+        .onDisappear { open = false }
     }
 }

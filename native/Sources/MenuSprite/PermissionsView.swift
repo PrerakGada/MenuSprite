@@ -1,3 +1,4 @@
+import ServiceManagement
 import SwiftUI
 import PermissionModel
 
@@ -13,6 +14,7 @@ private enum Theme {
 
 struct PermissionsView: View {
     @ObservedObject var store: PermissionStore
+    var openPowerControls: (() -> Void)? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -37,7 +39,7 @@ struct PermissionsView: View {
                 Picker("Show", selection: $store.filter) {
                     ForEach(PermissionFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 345)
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
                 Spacer(minLength: 0)
                 Text("\(store.visiblePermissions.count) of \(PermissionCatalog.all.count)")
                     .font(.callout).foregroundStyle(.secondary).monospacedDigit()
@@ -47,9 +49,14 @@ struct PermissionsView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if store.visiblePermissions.isEmpty {
-                        ContentUnavailableView("No matching permissions", systemImage: "magnifyingglass",
-                            description: Text("Try another search or choose All to see every category."))
-                            .frame(maxWidth: .infinity).padding(.vertical, 60)
+                        ContentUnavailableView {
+                            Label("No matching permissions", systemImage: "magnifyingglass")
+                        } description: {
+                            Text("Try another search or choose All to see every category.")
+                        } actions: {
+                            Button("Show all") { store.search = ""; store.filter = .all }
+                        }
+                        .frame(maxWidth: .infinity).padding(.vertical, 60)
                     }
                     ForEach(PermissionCatalog.groups, id: \.self) { group in
                         let rows = store.visiblePermissions.filter { $0.group == group }
@@ -63,7 +70,7 @@ struct PermissionsView: View {
                             }.padding(.top, 19).padding(.bottom, 9)
                             VStack(spacing: 0) {
                                 ForEach(rows) { permission in
-                                    PermissionRow(permission: permission, store: store)
+                                    PermissionRow(permission: permission, store: store, openPowerControls: openPowerControls)
                                     if permission.id != rows.last?.id { Divider().padding(.leading, 52) }
                                 }
                             }
@@ -134,6 +141,7 @@ struct PermissionsView: View {
 private struct PermissionRow: View {
     let permission: Permission
     @ObservedObject var store: PermissionStore
+    var openPowerControls: (() -> Void)? = nil
     private var observation: Observation { store.observation(for: permission.id) }
     private var isExpanded: Bool { store.expanded.contains(permission.id) }
 
@@ -221,6 +229,25 @@ private struct PermissionRow: View {
                 }
                 Button("Manage in System Settings") { store.manage(permission) }
                     .controlSize(.small).accessibilityIdentifier("manage-login")
+            } else if permission.id == .backgroundHelpers {
+                if let openPowerControls {
+                    Button("Open Power Controls", action: openPowerControls)
+                        .accessibilityIdentifier("open-power-controls-helper")
+                }
+                Button("Open Login Items") {
+                    store.notice = "System Settings → General → Login Items & Extensions. Changes are checked when you return."
+                    SMAppService.openSystemSettingsLoginItems()
+                }
+                .controlSize(.small).accessibilityIdentifier("manage-backgroundHelpers")
+            } else if permission.id == .administrator || permission.id == .hardware {
+                if let openPowerControls {
+                    Button("Open Power Controls", action: openPowerControls)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("open-power-controls-\(permission.id.rawValue)")
+                } else {
+                    Text("Managed in Power Controls")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             } else {
                 if permission.canRequest(observation.state) {
                     Button(store.requestInFlight == permission.id ? "Requesting…" : "Request Access…") { store.request(permission) }

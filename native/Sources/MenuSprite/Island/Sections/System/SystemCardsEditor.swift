@@ -43,6 +43,8 @@ private struct SystemCardRow: View {
     let card: IslandSystemCard
     let store: IslandSystemLayoutStore
     @ObservedObject var monitoring: MonitoringStore
+    /// Keeps in-progress edits so spaces between words survive while typing; the saved title is trimmed.
+    @State private var titleDraft: String?
 
     var body: some View {
         let metric = monitoring.metric(card.metricID)
@@ -50,10 +52,17 @@ private struct SystemCardRow: View {
             HStack(spacing: 8) {
                 Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary).help("Drag to reorder")
                 Image(systemName: SystemCardSupport.symbol(for: metric)).frame(width: 18).foregroundStyle(Color.accentColor)
-                TextField(metric.name, text: Binding(get: { card.title }, set: { title in
-                    var copy = card; copy.title = title; store.update { $0.update(copy) }
-                }))
+                TextField(metric.name, text: Binding(
+                    get: { titleDraft ?? card.title },
+                    set: { value in
+                        let limited = String(value.prefix(32))
+                        titleDraft = limited
+                        var copy = card; copy.title = limited; store.update { $0.update(copy) }
+                    }))
                 .textFieldStyle(.roundedBorder)
+                .onChange(of: card.title) { _, stored in
+                    if let draft = titleDraft, IslandSystemCard.clean(draft) != stored { titleDraft = nil }
+                }
                 Button {
                     store.update { $0.remove(card.id) }
                 } label: {

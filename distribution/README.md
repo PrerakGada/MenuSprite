@@ -14,7 +14,7 @@ brew install --cask prerakgada/tap/menusprite
 open -a MenuSprite
 ```
 
-Or [download the signed, notarized DMG](https://github.com/PrerakGada/menusprite-releases/releases/download/v0.6.0-preview.1/MenuSprite-0.6.0-preview.1-arm64-installer3.dmg):
+Or [download the signed, notarized DMG](https://github.com/PrerakGada/menusprite-releases/releases/download/v0.6.3-preview.1/MenuSprite-0.6.3-preview.1-arm64-installer3.dmg):
 
 1. Open the downloaded disk image.
 2. Drag **MenuSprite** onto the **Applications** shortcut in the installer window.
@@ -22,20 +22,22 @@ Or [download the signed, notarized DMG](https://github.com/PrerakGada/menusprite
 
 When updating manually, quit MenuSprite first and choose **Replace** when Finder
 asks. Your saved settings remain in place. Keep only one installed copy.
-Use `brew upgrade --cask menusprite` for future updates; this preview has no in-app
-updater.
+MenuSprite 0.6.3+ also checks for and downloads signed in-app updates
+automatically (manageable in Hub → Tools → Updates or **Check for Updates…**),
+or you can update anytime with `brew upgrade --cask prerakgada/tap/menusprite`.
 
-The ZIP remains available for Homebrew and existing download links. Both formats
-contain the same 0.6.0 (21) app.
+The ZIP remains available for Homebrew, in-app updates, and existing download links.
+Both formats contain the same 0.6.3 (24) app.
 
 ## Public preview
 
 - CPU, memory, network, disk, GPU, battery and available read-only hardware sensors.
-- Configurable menu-bar items: labels above values, paired rows, editable labels, separate icon/text colors, units and refresh intervals.
-- Claude and Codex limit readings, day/hour pace colors, a percent-symbol-only color option, and an AI Accounts board for their CLI logins.
+- Automatic in-app updates (Sparkle 2.10) with EdDSA signature verification, background downloads, and Hub/window update status.
+- Configurable menu-bar items (Sprite studio & gallery), plus a multi-display left strip that blends into the menu bar wallpaper.
+- Claude, Codex, and Antigravity limit readings, day/hour pace colors, a percent-symbol-only color option, and an AI Accounts board for Claude/Codex CLI logins.
 - CPU/RAM/Power panels with ranked accessible apps/processes and helper grouping.
 - A Permissions & Access page for MenuSprite's own access, with explicit requests and system-setting links.
-- Keep-awake timers and automatic rules for power, displays and selected running apps.
+- Keep-awake timers, restart/reboot persistence, automatic rules for power, displays and selected running apps, closed-lid display dimming, and external `pmset disablesleep` recovery.
 - Wi-Fi and Bluetooth sprites and boards. The Wi-Fi network name needs Location access, asked for only from the Wi-Fi board; Bluetooth readings start only after you allow Bluetooth from its board.
 - **Report a Problem…** and **Send Feedback…** in the hub's Tools tab.
 
@@ -56,8 +58,19 @@ It is an early public build, not a claim of complete replacement for other utili
 
 ## Privacy and settings
 
-System monitoring stays on the Mac; no MenuSprite account or telemetry is required. MenuSprite sends something of its own only when you press **Send** in **Report a Problem…** or **Send Feedback…**: your message, the optional name and email you add, and the app version, build, macOS version and Mac model (the form lists exactly these), to the developer's feedback service at api.prerakgada.in. The server notes a rough location (country, region and city) from your connection and stores no IP address. Optional AI usage readings use your existing Claude Code/Codex login to contact the relevant provider for current limits, and may refresh an expiring login. The AI Accounts board shares saved logins with Claude Switcher. Switching a login changes the account used by the corresponding CLI; existing Codex sessions may retain their previous account. These features do not upload your project files or mail. Opening
-Permissions & Access does not request permissions or capture private content.
+System monitoring stays on the Mac; no MenuSprite account or telemetry is required.
+Automatic update checks fetch only the public appcast feed from GitHub with
+system profiling disabled. MenuSprite sends something of its own only when you press
+**Send** in **Report a Problem…** or **Send Feedback…**: your message, the optional
+name and email you add, and the app version, build, macOS version and Mac model
+(the form lists exactly these), to the developer's feedback service at api.prerakgada.in.
+The server notes a rough location (country, region and city) from your connection and
+stores no IP address. Optional AI usage readings use your existing Claude Code/Codex
+login or Antigravity CLI to fetch current limits, and may refresh an expiring login.
+The AI Accounts board shares saved logins with Claude Switcher. Switching a login
+changes the account used by the corresponding CLI; existing Codex sessions may retain
+their previous account. These features do not upload your project files or mail.
+Opening Permissions & Access does not request permissions or capture private content.
 Settings are stored under `~/Library/Application Support/MenuSprite` and the app's
 `in.prerakgada.MenuSprite` preferences. Readouts can be hidden or disabled separately.
 

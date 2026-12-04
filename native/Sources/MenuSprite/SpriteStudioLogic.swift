@@ -7,6 +7,7 @@ struct StudioLogicPane: View {
     @ObservedObject var model: StudioModel
     @ObservedObject var store: MonitoringStore
     @State private var pickingReading = false
+    @State private var expandedVariableID: String?
 
     var body: some View {
         ScrollView {
@@ -15,10 +16,13 @@ struct StudioLogicPane: View {
                     Menu {
                         Button("A reading from this Mac…") { pickingReading = true }
                         Button("The output of a command") {
-                            model.addVariable(SpriteVariable(id: "command", name: "Command", source: .command(CommandSource(command: "date +%H:%M")),
-                                                             format: ValueFormat()))
+                            expandedVariableID = model.addVariable(
+                                SpriteVariable(id: "command", name: "Command", source: .command(CommandSource(command: "date +%H:%M")),
+                                               format: ValueFormat()))
                         }
-                        Button("Fixed text") { model.addVariable(SpriteVariable(id: "text", name: "Text", source: .constant(text: "Hello"))) }
+                        Button("Fixed text") {
+                            expandedVariableID = model.addVariable(SpriteVariable(id: "text", name: "Text", source: .constant(text: "Hello")))
+                        }
                     } label: { Label("Add value", systemImage: "plus") }
                         .menuStyle(.borderlessButton).fixedSize().accessibilityIdentifier("add-value")
                 } content: {
@@ -26,7 +30,10 @@ struct StudioLogicPane: View {
                         Text("A value is a reading (CPU, battery, Claude usage…), a command's output, or fixed text. Texts show values; rules compare them.")
                             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
-                    ForEach(model.design.variables) { variable in VariableCard(model: model, store: store, variableID: variable.id) }
+                    ForEach(model.design.variables) { variable in
+                        VariableCard(model: model, store: store, variableID: variable.id,
+                                     initiallyOpen: expandedVariableID == variable.id)
+                    }
                 }
                 StudioSection(title: "Rules", subtitle: "if this, then change that") {
                     Menu {
@@ -35,6 +42,7 @@ struct StudioLogicPane: View {
                         Button("Empty rule") { addRule(SpriteRule(name: "New rule", branches: [RuleBranch(conditions: [firstCondition()], actions: [])])) }
                     } label: { Label("Add rule", systemImage: "plus") }
                         .menuStyle(.borderlessButton).fixedSize().disabled(model.design.variables.isEmpty)
+                        .help(model.design.variables.isEmpty ? "Add a value first to create a rule" : "Add a rule")
                         .accessibilityIdentifier("add-rule")
                 } content: {
                     if model.design.rules.isEmpty {
@@ -42,8 +50,9 @@ struct StudioLogicPane: View {
                             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     let active = SpriteRules.chosenBranches(model.design, values: store.designValues(model.design))
-                    ForEach(model.design.rules) { rule in
-                        RuleCard(model: model, store: store, ruleID: rule.id, active: active[rule.id] ?? nil)
+                    ForEach(Array(model.design.rules.enumerated()), id: \.element.id) { index, rule in
+                        RuleCard(model: model, store: store, ruleID: rule.id, active: active[rule.id] ?? nil,
+                                 canMoveUp: index > 0, canMoveDown: index < model.design.rules.count - 1)
                     }
                 }
             }
@@ -84,10 +93,26 @@ struct StudioLogicPane: View {
 
 // MARK: - Values
 
+enum CommandIntervalFormat {
+    static func choices(including current: Double) -> [Double] {
+        Array(Set(CommandSource.intervals + [CommandSource.longestInterval, current])).sorted()
+    }
+    static func label(_ seconds: Double) -> String {
+        if seconds >= 86400, Int(seconds) % 86400 == 0 {
+            let days = Int(seconds / 86400)
+            return days == 1 ? "1 day" : "\(days) days"
+        }
+        if seconds >= 3600, Int(seconds) % 3600 == 0 { return "\(Int(seconds / 3600)) h" }
+        if seconds >= 60, Int(seconds) % 60 == 0 { return "\(Int(seconds / 60)) min" }
+        return "\(Int(seconds)) s"
+    }
+}
+
 private struct VariableCard: View {
     @ObservedObject var model: StudioModel
     @ObservedObject var store: MonitoringStore
     let variableID: String
+    var initiallyOpen = false
     @State private var open = false
 
     var body: some View {
@@ -104,7 +129,7 @@ private struct VariableCard: View {
                         .background(Color.primary.opacity(0.07), in: Capsule())
                         .help("Its value right now")
                     Button { open.toggle() } label: { Image(systemName: open ? "chevron.up" : "chevron.down") }
-                        .buttonStyle(.borderless).help("Settings")
+                        .buttonStyle(.borderless).help(open ? "Hide settings" : "Show settings")
                     Menu {
                         if let node = model.selectedNode, node.kind == .text {
                             Button("Insert into the selected text") { model.edit { $0.root.update(node.id) { $0.segments.append(.value(variableID)) } } }
@@ -115,13 +140,20 @@ private struct VariableCard: View {
                     } label: { Image(systemName: "ellipsis") }
                         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 }
-                Text(summary(variable)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                if open || variable.command != nil && variable.command?.command.isEmpty == true { details(variable) }
+                HStack(spacing: 6) {
+                    Text("{\(variable.id)}").font(.system(size: 10.5, design: .monospaced)).foregroundStyle(.secondary)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 4))
+                        .help("Write {\(variable.id)} in text templates to show this value")
+                    Text(summary(variable)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                if open || (variable.command != nil && variable.command?.command.isEmpty == true) { details(variable) }
             }
             .padding(12)
             .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.08)))
-            .onAppear { if variable.command != nil && model.config.design?.variables.last?.id == variableID && !model.isSaved { open = true } }
+            .onAppear { if initiallyOpen { open = true } }
+            .onChange(of: initiallyOpen) { _, newlyAdded in if newlyAdded { open = true } }
         }
     }
 
@@ -131,21 +163,39 @@ private struct VariableCard: View {
     private func summary(_ variable: SpriteVariable) -> String {
         switch variable.source {
         case .reading(let id): "Reading · \(store.metric(id).name)"
-        case .command(let command): "Command · every \(Self.interval(command.interval))"
+        case .command(let command): "Command · every \(CommandIntervalFormat.label(command.interval))" + (command.background ? " · background" : "")
         case .constant: "Fixed text"
         }
     }
-    static func interval(_ seconds: Double) -> String {
-        seconds >= 3600 ? "\(Int(seconds / 3600)) h" : seconds >= 60 ? "\(Int(seconds / 60)) min" : "\(Int(seconds)) s"
+
+    private static func hasUnit(_ unit: MetricUnit) -> Bool {
+        unit != .text && unit != .seconds && unit != .count
+    }
+    private static func decimalRange(for unit: MetricUnit) -> ClosedRange<Int>? {
+        switch unit {
+        case .percent, .celsius, .watts, .perSecond, .dollars: 0...2
+        case .bytes, .bytesPerSecond: 1...2
+        case .text, .seconds, .count, .rpm, .dBm, .megabitsPerSecond, .volts, .amps: nil
+        }
     }
 
     @ViewBuilder private func details(_ variable: SpriteVariable) -> some View {
         switch variable.source {
         case .reading(let id):
             let metric = store.metric(id)
-            Toggle("Show the unit (%, W, °C…)", isOn: model.variable(variableID, \.format.showUnit, fallback: true))
-            if metric.unit != .text && metric.unit != .seconds {
-                Stepper("Decimals: \(variable.format.decimals)", value: model.variable(variableID, \.format.decimals, fallback: 0), in: 0...2)
+            if Self.hasUnit(metric.unit) {
+                Toggle("Show the unit (%, W, °C…)", isOn: model.variable(variableID, \.format.showUnit, fallback: true))
+            }
+            if let range = Self.decimalRange(for: metric.unit) {
+                let current = max(range.lowerBound, min(range.upperBound, variable.format.decimals))
+                Stepper("Decimals: \(current)", value: Binding(
+                    get: { current },
+                    set: { value in model.edit { design in
+                        if let i = design.variables.firstIndex(where: { $0.id == variableID }) { design.variables[i].format.decimals = value }
+                    } }), in: range)
+            }
+            if metric.unit == .seconds && metric.id != "system.uptime" {
+                Toggle("Show as end time (e.g. Thu 16:30)", isOn: model.variable(variableID, \.format.clock, fallback: false))
             }
             if metric.unit == .celsius { Toggle("Fahrenheit", isOn: model.variable(variableID, \.format.fahrenheit, fallback: false)) }
             if metric.group == .network && metric.unit == .bytesPerSecond {
@@ -202,16 +252,21 @@ private struct CommandEditor: View {
             }
             HStack {
                 Picker("Every", selection: Binding(get: { command.interval }, set: { value in update { $0.interval = value } })) {
-                    ForEach(CommandSource.intervals, id: \.self) { Text(VariableCard.interval($0)).tag($0) }
+                    ForEach(CommandIntervalFormat.choices(including: command.interval), id: \.self) { Text(CommandIntervalFormat.label($0)).tag($0) }
                 }.frame(width: 130)
                 Stepper("Stop after \(Int(command.timeout)) s", value: Binding(get: { command.timeout }, set: { value in update { $0.timeout = value } }), in: 1...60)
             }
+            Toggle("Run in background (even when board is closed)", isOn: Binding(get: { command.background }, set: { value in update { $0.background = value } }))
+                .help("Keep running while the sprite is enabled so board-only charts collect history")
             HStack {
                 TextField("After the value, e.g. GB", text: model.variable(variableID, \.format.suffix, fallback: "", coalesce: true))
                     .textFieldStyle(.roundedBorder).frame(width: 150)
-                if command.output != .text {
+                if command.output != .text && !format.clock {
                     Stepper("Decimals: \(format.decimals)", value: model.variable(variableID, \.format.decimals, fallback: 0), in: 0...3)
                 }
+            }
+            if command.output != .text {
+                Toggle("Format seconds as end time (e.g. 16:30)", isOn: model.variable(variableID, \.format.clock, fallback: false))
             }
             HStack(alignment: .top) {
                 Button { Task { await store.commands.run(command) } } label: {
@@ -243,16 +298,36 @@ private struct ReadingPicker: View {
     @State private var search = ""
     @State private var open: Set<MetricGroup> = [.cpu, .memory]
 
+    private var hint: String {
+        if model.showingBoard {
+            if let block = model.selectedBlock, [.value, .chart, .gauge, .toggle, .stats].contains(block.kind) {
+                return "It is added to Values and connected to the selected \(block.kind.title.lowercased()) block."
+            }
+            return "It is added to this sprite's values so board blocks and rules can use it."
+        }
+        switch model.selectedNode?.kind {
+        case .text: return "It is added to the end of the selected text."
+        case .bar: return "It is connected to the selected level bar."
+        case .battery: return "It is connected to the selected battery."
+        default: return "It is added as a new text beside the selection."
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Add a reading").font(.headline)
                 Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            TextField("Search readings", text: $search).textFieldStyle(.roundedBorder)
-            Text(model.selectedNode?.kind == .text ? "It is added to the end of the selected text." : "It is added as a new text beside the selection.")
-                .font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 4) {
+                TextField("Search readings", text: $search).textFieldStyle(.roundedBorder)
+                if !search.isEmpty {
+                    Button { search = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                        .buttonStyle(.plain).help("Clear search").accessibilityLabel("Clear search")
+                }
+            }
+            Text(hint).font(.caption).foregroundStyle(.secondary)
             ReadingGroupList(store: store, search: search, expanded: $open) { metric in
                 let used = model.design.variables.contains { $0.readingID == metric.id }
                 Button { model.addReading(metric) } label: { Image(systemName: used ? "checkmark.circle.fill" : "plus.circle") }
@@ -272,6 +347,8 @@ private struct RuleCard: View {
     let ruleID: String
     /// The branch holding now: an index, nil for "otherwise", absent when the rule is off.
     let active: Int?
+    var canMoveUp = true
+    var canMoveDown = true
 
     private var rule: SpriteRule? { model.design.rules.first { $0.id == ruleID } }
     private func update(coalesce: Bool = false, _ body: @escaping (inout SpriteRule) -> Void) {
@@ -289,8 +366,8 @@ private struct RuleCard: View {
                         .textFieldStyle(.plain).font(.system(size: 13, weight: .semibold))
                     Spacer()
                     Menu {
-                        Button("Move up") { model.edit { d in if let i = d.rules.firstIndex(where: { $0.id == ruleID }), i > 0 { d.rules.swapAt(i, i - 1) } } }
-                        Button("Move down") { model.edit { d in if let i = d.rules.firstIndex(where: { $0.id == ruleID }), i < d.rules.count - 1 { d.rules.swapAt(i, i + 1) } } }
+                        Button("Move up") { model.edit { d in if let i = d.rules.firstIndex(where: { $0.id == ruleID }), i > 0 { d.rules.swapAt(i, i - 1) } } }.disabled(!canMoveUp)
+                        Button("Move down") { model.edit { d in if let i = d.rules.firstIndex(where: { $0.id == ruleID }), i < d.rules.count - 1 { d.rules.swapAt(i, i + 1) } } }.disabled(!canMoveDown)
                         Button("Duplicate") { model.edit { d in if let i = d.rules.firstIndex(where: { $0.id == ruleID }) {
                             var copy = d.rules[i]; copy.id = DesignNode.newID(); copy.name += " copy"; d.rules.insert(copy, at: i + 1) } } }
                         Divider()
@@ -306,7 +383,7 @@ private struct RuleCard: View {
                     Button { update { $0.branches.append(RuleBranch(conditions: [RuleCondition(variable: $0.branches.last?.conditions.first?.variable ?? model.design.variables.first?.id ?? "")], actions: [])) } }
                         label: { Label("Otherwise if", systemImage: "plus") }
                     if rule.otherwise.isEmpty {
-                        Button { update { $0.otherwise = [RuleAction(kind: .color, target: $0.branches.first?.actions.first?.target ?? model.design.root.id, value: "FFFFFF")] } }
+                        Button { update { $0.otherwise = [RuleAction(kind: .color, target: $0.branches.first?.actions.first?.target ?? model.design.root.id, value: "auto")] } }
                             label: { Label("Otherwise", systemImage: "plus") }
                     }
                 }.buttonStyle(.borderless).font(.caption)
@@ -381,7 +458,7 @@ private struct OtherwiseView: View {
                     Spacer()
                     if isActive { Label("true now", systemImage: "circle.fill").font(.caption2).foregroundStyle(.green) }
                     Button { model.edit { d in if let r = d.rules.firstIndex(where: { $0.id == ruleID }) { d.rules[r].otherwise = [] } } }
-                        label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless)
+                        label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless).help("Remove Otherwise")
                 }
                 ActionList(model: model, actions: rule.otherwise) { value in
                     model.edit(coalesce: true) { d in if let r = d.rules.firstIndex(where: { $0.id == ruleID }) { d.rules[r].otherwise = value } }
@@ -401,28 +478,66 @@ private struct ConditionRow: View {
     let set: (RuleCondition) -> Void
     let remove: (() -> Void)?
 
+    private static let paceValues = ["on track", "ahead", "over"]
+    private static let pressureValues = ["Normal", "Warning", "Critical"]
+
+    private func supportsPace(_ variable: SpriteVariable?) -> Bool {
+        guard let id = variable?.readingID else { return false }
+        let metric = store.metric(id)
+        return metric.group == .ai && metric.unit == .percent && id != "ai.claude.claudeCodeShare"
+    }
+    private func isTextOnly(_ variable: SpriteVariable?) -> Bool {
+        guard let id = variable?.readingID else { return false }
+        return store.metric(id).unit == .text
+    }
+
     var body: some View {
         let variable = model.design.variable(condition.variable)
-        let isAI = variable?.readingID.map { store.metric($0).group == .ai } ?? false
+        let hasPace = supportsPace(variable)
+        let textOnly = condition.aspect == .pace || isTextOnly(variable)
+        let comparisons = RuleComparison.allCases.filter { !textOnly || !$0.isNumeric || $0 == condition.comparison }
         FlowLayout(spacing: 5) {
-            Picker("", selection: Binding(get: { condition.variable }, set: { var c = condition; c.variable = $0; set(c) })) {
+            Picker("", selection: Binding(get: { condition.variable }, set: { nextID in
+                var c = condition; c.variable = nextID
+                let nextVar = model.design.variable(nextID)
+                if !supportsPace(nextVar) && c.aspect == .pace { c.aspect = .value }
+                if nextVar?.readingID == "memory.pressure" {
+                    if c.comparison.isNumeric { c.comparison = .equals }
+                    if !Self.pressureValues.contains(c.operand) { c.operand = "Warning" }
+                } else if isTextOnly(nextVar) && c.comparison.isNumeric {
+                    c.comparison = .equals
+                }
+                set(c)
+            })) {
+                if !model.design.variables.contains(where: { $0.id == condition.variable }) && !condition.variable.isEmpty {
+                    Text(condition.variable).tag(condition.variable)
+                }
                 ForEach(model.design.variables) { Text($0.name).tag($0.id) }
             }.labelsHidden().fixedSize()
-            if isAI || condition.aspect != .value {
-                Picker("", selection: Binding(get: { condition.aspect }, set: { var c = condition; c.aspect = $0; set(c) })) {
+            if hasPace || condition.aspect != .value {
+                Picker("", selection: Binding(get: { condition.aspect }, set: { nextAspect in
+                    var c = condition; c.aspect = nextAspect
+                    if nextAspect == .pace {
+                        if c.comparison.isNumeric { c.comparison = .equals }
+                        if !Self.paceValues.contains(c.operand) { c.operand = "over" }
+                    }
+                    set(c)
+                })) {
                     Text("value").tag(VariableAspect.value); Text("pace").tag(VariableAspect.pace)
                 }.labelsHidden().fixedSize()
             }
             Picker("", selection: Binding(get: { condition.comparison }, set: { var c = condition; c.comparison = $0; set(c) })) {
-                ForEach(RuleComparison.allCases, id: \.self) { Text($0.title).tag($0) }
+                ForEach(comparisons, id: \.self) { Text($0.title).tag($0) }
             }.labelsHidden().fixedSize()
             if condition.comparison.needsOperand {
-                if condition.aspect == .pace {
+                if condition.aspect == .pace && (condition.comparison == .equals || condition.comparison == .notEquals) {
                     Picker("", selection: Binding(get: { condition.operand }, set: { var c = condition; c.operand = $0; set(c) })) {
+                        if !Self.paceValues.contains(condition.operand) { Text(condition.operand.isEmpty ? "Choose…" : condition.operand).tag(condition.operand) }
                         Text("on track").tag("on track"); Text("ahead").tag("ahead"); Text("over").tag("over")
                     }.labelsHidden().fixedSize()
-                } else if variable?.readingID == "memory.pressure" {
+                } else if variable?.readingID == "memory.pressure" && (condition.comparison == .equals || condition.comparison == .notEquals) {
                     Picker("", selection: Binding(get: { condition.operand }, set: { var c = condition; c.operand = $0; set(c) })) {
+                        if !Self.pressureValues.contains(condition.operand) { Text(condition.operand.isEmpty ? "Choose…" : condition.operand).tag(condition.operand) }
                         Text("Normal").tag("Normal"); Text("Warning").tag("Warning"); Text("Critical").tag("Critical")
                     }.labelsHidden().fixedSize()
                 } else {
@@ -431,7 +546,8 @@ private struct ConditionRow: View {
                 }
             }
             if let remove {
-                Button(action: remove) { Image(systemName: "xmark.circle") }.buttonStyle(.borderless).foregroundStyle(.secondary)
+                Button(action: remove) { Image(systemName: "xmark.circle") }
+                    .buttonStyle(.borderless).foregroundStyle(.secondary).help("Remove condition")
             }
         }
     }
@@ -443,17 +559,38 @@ private struct ActionList: View {
     let actions: [RuleAction]
     let set: ([RuleAction]) -> Void
 
+    private func allowsRoot(for kind: RuleActionKind) -> Bool { kind == .color || kind == .opacity }
+    private func defaultTarget(for kind: RuleActionKind, current: String) -> String {
+        if current == model.design.root.id && !allowsRoot(for: kind) {
+            let children = model.design.root.flattened.filter { $0.id != model.design.root.id }
+            switch kind {
+            case .symbol: return children.first { $0.kind == .icon }?.id ?? children.first?.id ?? current
+            case .text: return children.first { $0.kind == .text }?.id ?? children.first?.id ?? current
+            default: return children.first?.id ?? current
+            }
+        }
+        return current
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(Array(actions.enumerated()), id: \.element.id) { index, action in
+                let faceTargets = model.design.root.flattened.filter {
+                    $0.id != model.design.root.id || allowsRoot(for: action.kind) || $0.id == action.target
+                }
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 5) {
                         Image(systemName: "arrow.turn.down.right").foregroundStyle(.secondary)
                         Picker("", selection: Binding(get: { action.kind }, set: { kind in
-                            var next = actions; next[index].kind = kind
+                            var next = actions
+                            next[index].kind = kind
+                            let target = defaultTarget(for: kind, current: next[index].target)
+                            next[index].target = target
                             next[index].value = switch kind {
                             case .color: "FF453A"; case .symbol: "exclamationmark.triangle.fill"; case .opacity: "0.4"
-                            case .text: model.design.node(action.target).map { TextTemplate.string($0.segments) } ?? ""
+                            case .text:
+                                (model.design.node(target).map { TextTemplate.string($0.segments) }
+                                    ?? model.design.board?.root.find(target).map { TextTemplate.string($0.segments) }) ?? ""
                             case .hide, .show: ""
                             }
                             set(next)
@@ -461,7 +598,7 @@ private struct ActionList: View {
                             .labelsHidden().fixedSize()
                         Picker("", selection: Binding(get: { action.target }, set: { var next = actions; next[index].target = $0; set(next) })) {
                             Section("Menu bar") {
-                                ForEach(model.design.root.flattened.filter { $0.id != model.design.root.id || action.kind == .color }) { node in
+                                ForEach(faceTargets) { node in
                                     Text(node.id == model.design.root.id ? "Whole sprite" : model.design.title(of: node)).tag(node.id)
                                 }
                             }
@@ -474,24 +611,30 @@ private struct ActionList: View {
                             }
                         }
                         .labelsHidden().frame(maxWidth: 190)
-                        .onHover { model.highlighted = $0 ? action.target : nil }
+                        .onHover { model.highlighted = $0 ? action.target : (model.highlighted == action.target ? nil : model.highlighted) }
                         Spacer(minLength: 0)
                         Button { var next = actions; next.remove(at: index); set(next) } label: { Image(systemName: "xmark.circle") }
-                            .buttonStyle(.borderless).foregroundStyle(.secondary)
+                            .buttonStyle(.borderless).foregroundStyle(.secondary).help("Remove action")
                     }
                     switch action.kind {
                     case .color:
                         ColorChoice(value: Binding(get: { action.value }, set: { var next = actions; next[index].value = $0; set(next) }), allowInherit: false)
                             .padding(.leading, 20)
                     case .symbol:
-                        TextField("SF Symbol name", text: Binding(get: { action.value }, set: { var next = actions; next[index].value = $0; set(next) }))
-                            .textFieldStyle(.roundedBorder).padding(.leading, 20)
+                        SymbolField(placeholder: "SF Symbol name",
+                                    symbol: Binding(get: { action.value }, set: { var next = actions; next[index].value = $0; set(next) }),
+                                    allowEmpty: false)
+                            .padding(.leading, 20)
                     case .text:
                         TextField("New text, values as {key}", text: Binding(get: { action.value }, set: { var next = actions; next[index].value = $0; set(next) }))
                             .textFieldStyle(.roundedBorder).font(.system(.body, design: .monospaced)).padding(.leading, 20)
                     case .opacity:
-                        Slider(value: Binding(get: { Double(action.value) ?? 0.4 }, set: { var next = actions; next[index].value = String(format: "%.2f", $0); set(next) }),
-                               in: 0.1...1).padding(.leading, 20).frame(maxWidth: 220)
+                        let level = Double(action.value) ?? 0.4
+                        HStack {
+                            Slider(value: Binding(get: { level }, set: { var next = actions; next[index].value = String(format: "%.2f", $0); set(next) }),
+                                   in: 0.1...1).frame(maxWidth: 180)
+                            Text("\(Int(round(level * 100)))%").font(.caption).monospacedDigit().foregroundStyle(.secondary).frame(width: 36, alignment: .trailing)
+                        }.padding(.leading, 20)
                     case .hide, .show: EmptyView()
                     }
                 }

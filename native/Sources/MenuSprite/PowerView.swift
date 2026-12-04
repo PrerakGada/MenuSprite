@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import PowerControl
 
@@ -9,28 +10,54 @@ struct PowerView: View {
     var board: EnergyBoardOptions?
     /// The limit while its slider is being dragged; applied on release.
     @State private var limitDraft: Double?
+    @State private var draggingLimit = false
+    @State private var hasFans = !BatteryHardware().fans().isEmpty
+    @State private var lowPowerTick = false
+    @State private var shortcutTaken = false
+    @State private var pointerAllowed = PointerNudge.allowed
 
     var body: some View {
-        if let board {
-            form(board).scrollContentBackground(.hidden)
-        } else {
-            VStack(spacing:0) {
-                HStack {
-                    Text(BuildFeatures.powerPageTitle).font(.system(size:25,weight:.semibold,design:.rounded))
-                    Spacer()
-                    Button("Refresh") { store.refresh() }.keyboardShortcut("r",modifiers:.command)
-                }.padding(.horizontal,24).padding(.vertical,16)
-                Divider()
-                form(nil)
-            }.frame(minWidth:800,minHeight:650)
-            .background(Color(nsColor:.windowBackgroundColor))
+        Group {
+            if let board {
+                form(board).scrollContentBackground(.hidden)
+            } else {
+                VStack(spacing:0) {
+                    HStack {
+                        Text(BuildFeatures.powerPageTitle).font(.system(size:25,weight:.semibold,design:.rounded))
+                        Spacer()
+                        Button("Refresh") { store.refresh() }.keyboardShortcut("r",modifiers:.command)
+                    }.padding(.horizontal,24).padding(.vertical,16)
+                    Divider()
+                    form(nil)
+                }.frame(minWidth:680,minHeight:500)
+                .background(Color(nsColor:.windowBackgroundColor))
+            }
+        }
+        .onAppear {
+            hasFans = !BatteryHardware().fans().isEmpty
+            pointerAllowed = PointerNudge.allowed
+            if board != nil { store.refresh() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+            lowPowerTick.toggle()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            pointerAllowed = PointerNudge.allowed
         }
     }
     private func form(_ board: EnergyBoardOptions?) -> some View {
         Form {
-            if store.helperState != .on { Section { turnOn } }
+            if store.helperState != .on || store.helperOutdated { Section { turnOn } }
             if let notice = store.notice {
-                Section { Label(notice,systemImage:"exclamationmark.circle").foregroundStyle(.orange).textSelection(.enabled) }
+                Section {
+                    HStack(alignment: .top, spacing: 8) {
+                        Label(notice,systemImage:"exclamationmark.circle").foregroundStyle(.orange).textSelection(.enabled)
+                        Spacer(minLength: 4)
+                        Button { store.notice = nil } label: { Image(systemName: "xmark") }
+                            .buttonStyle(.plain).foregroundStyle(.secondary)
+                            .help("Dismiss message").accessibilityLabel("Dismiss message")
+                    }
+                }
             }
             status
             if store.usesSystemLimit { systemLimit } else if store.snapshot.chargeSupported { bandLimit } else {
@@ -47,20 +74,31 @@ struct PowerView: View {
         .formStyle(.grouped)
     }
     private var performance: some View {
-        Section {
-            Toggle("Low Power Mode",isOn:Binding(get: { store.lowPowerEnabled }, set: { _ in store.toggleLowPower() })).disabled(!store.helperInstalled)
-            LabeledContent {
-                Picker("Fans",selection:Binding(get: { store.fanTarget.percent ?? 0 }, set: { store.setFans($0 == 0 ? .automatic : .percent($0)) })) {
-                    Text("Automatic").tag(0)
-                    Text("80%").tag(80)
-                    Text("90%").tag(90)
-                    Text("Full blast").tag(100)
-                    if let held = store.fanTarget.percent, ![80,90,100].contains(held) { Text("\(held)%").tag(held) }
-                }.labelsHidden().fixedSize().disabled(store.fanControlReason != nil)
-            } label: {
-                VStack(alignment:.leading,spacing:2) {
-                    Text("Fans")
-                    Text(store.fanStatus).font(.caption).foregroundStyle(.secondary)
+        let _ = lowPowerTick
+        return Section {
+            switchRow("Low Power Mode",
+                      "Reduces energy use to extend battery life. Switched through MenuSprite’s power helper.",
+                      subtitle: store.helperInstalled ? nil : "Needs power controls on.",
+                      isOn: Binding(get: { store.lowPowerEnabled }, set: { _ in store.toggleLowPower() }),
+                      disabled: !store.helperInstalled)
+            if hasFans {
+                LabeledContent {
+                    Picker("Fans",selection:Binding(get: { store.fanTarget.percent ?? 0 }, set: { store.setFans($0 == 0 ? .automatic : .percent($0)) })) {
+                        Text("Automatic").tag(0)
+                        Text("80%").tag(80)
+                        Text("90%").tag(90)
+                        Text("Full blast").tag(100)
+                        if let held = store.fanTarget.percent, ![80,90,100].contains(held) { Text("\(held)%").tag(held) }
+                    }.labelsHidden().fixedSize().disabled(store.fanControlReason != nil)
+                } label: {
+                    VStack(alignment:.leading,spacing:2) {
+                        Text("Fans")
+                        Text(store.fanStatus).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            } else {
+                LabeledContent("Fans") {
+                    Text("None on this Mac").foregroundStyle(.secondary)
                 }
             }
         } header: { Text("Performance") }
@@ -91,36 +129,86 @@ struct PowerView: View {
                             : (store.snapshot.chargeSupported ? store.band.upper : nil),
                          chargingNow: (store.snapshot.chargeCurrent ?? 0) > 0,
                          onBattery: store.snapshot.adapterEnabled == false || store.isDraining,
-                         setLimit: store.usesSystemLimit && store.canSetLimit ? { store.setLimit($0) } : nil)
+                         setLimit: store.usesSystemLimit && store.canSetLimit ? { store.setLimit($0) } : nil,
+                         minLimit: store.helperInstalled ? 21 : 80,
+                         step: store.helperInstalled ? 1 : 5)
                 .padding(.vertical,4)
         } header: { titled("Battery",tip:store.snapshot.capability) }
     }
 
+    private static func snapSystemStep(_ value: Int) -> Int {
+        min(100, max(80, Int((Double(value) / 5.0).rounded()) * 5))
+    }
+
+    private var dischargeTarget: Int {
+        store.usesSystemLimit && !store.helperInstalled ? Self.snapSystemStep(store.band.upper) : store.band.upper
+    }
+
+    private func commitLimit(_ value: Int) {
+        let target = store.helperInstalled ? min(100, max(21, value)) : Self.snapSystemStep(value)
+        limitDraft = nil
+        store.setLimit(target)
+    }
+
     /// macOS's own charge limit: held by macOS through sleep and restarts, set to any level.
     private var systemLimit: some View {
-        Section {
-            switchRow("Limit charging","macOS holds the limit through sleep and restarts, even with MenuSprite quit. Above it, the Mac runs from the battery until it gets there. You can also drag the line on the bar.",
-                      isOn: Binding(get: { store.saverEnabled }, set: { store.setSaver($0) }), disabled: !store.canSetLimit)
-            LabeledContent("Limit") {
+        let helperOn = store.helperInstalled
+        let sliderRange: ClosedRange<Double> = helperOn ? 21...100 : 80...100
+        let sliderStep: Double = helperOn ? 1 : 5
+        let baseLimit = helperOn ? store.band.upper : Self.snapSystemStep(store.band.upper)
+        let displayedLimit = Int(limitDraft ?? Double(baseLimit))
+        return Section {
+            switchRow("Limit charging","macOS holds the limit through sleep and restarts, even with MenuSprite quit. Above it, the Mac holds its current level on power until you press Discharge. You can also drag the line on the bar.",
+                      isOn: Binding(get: { store.saverEnabled }, set: { on in
+                          if on && !helperOn && ![80, 85, 90, 95, 100].contains(store.band.upper) {
+                              store.setLimit(Self.snapSystemStep(store.band.upper))
+                          } else {
+                              store.setSaver(on)
+                          }
+                      }), disabled: !store.canSetLimit)
+            LabeledContent {
                 HStack(spacing:10) {
-                    Slider(value: Binding(get: { limitDraft ?? Double(store.band.upper) }, set: { limitDraft = $0.rounded() }),
-                           in: 21...100) { editing in
-                        if !editing, let draft = limitDraft { store.setLimit(Int(draft)); limitDraft = nil }
+                    Slider(value: Binding(get: { limitDraft ?? Double(baseLimit) },
+                                          set: { newValue in
+                                              let rounded = helperOn ? newValue.rounded() : Double(Self.snapSystemStep(Int(newValue.rounded())))
+                                              if draggingLimit { limitDraft = rounded } else { commitLimit(Int(rounded)) }
+                                          }),
+                           in: sliderRange, step: sliderStep) { editing in
+                        draggingLimit = editing
+                        if !editing, let draft = limitDraft { commitLimit(Int(draft)) }
                     }.frame(width:220)
-                    Text("\(Int(limitDraft ?? Double(store.band.upper)))%").monospacedDigit().frame(width:42,alignment:.trailing)
+                    Text("\(displayedLimit)%").monospacedDigit().frame(width:42,alignment:.trailing)
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Limit")
+                    if !helperOn {
+                        Text(store.saverEnabled && store.band.upper < 80
+                             ? "Your saved \(store.band.upper)% limit needs power controls on, or pick 80–100%."
+                             : "macOS supports 80–100% in 5% steps without power controls.")
+                            .font(.caption)
+                            .foregroundStyle(store.saverEnabled && store.band.upper < 80 ? .orange : .secondary)
+                    }
                 }
             }.disabled(!store.canSetLimit)
             LabeledContent {
                 Picker("Sailing", selection: Binding(get: { store.sailingBand }, set: { store.setSailing($0) })) {
                     ForEach(Sailing.choices, id: \.self) { choice in
-                        Text(choice == 0 ? "Off" : "\(choice)% · charge below \(max(0, store.band.upper - choice))%").tag(choice)
+                        Text(choice == 0 ? "Off" : "\(choice)% · charge below \(max(0, displayedLimit - choice))%").tag(choice)
                     }
-                }.labelsHidden().fixedSize().disabled(!store.canSetLimit)
+                }.labelsHidden().fixedSize().disabled(!store.canSetLimit || !helperOn)
             } label: {
-                named("Sailing","Once the battery reaches the limit, it drifts down this far before charging starts again, instead of topping up every few minutes.")
+                VStack(alignment: .leading, spacing: 2) {
+                    named("Sailing","Once the battery reaches the limit, it drifts down this far before charging starts again, instead of topping up every few minutes.")
+                        .foregroundStyle(helperOn ? .primary : .secondary)
+                    if !helperOn {
+                        Text("Needs power controls on.").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }
             switchRow("MagSafe light","Green with the cable in, even when heavy work borrows from the battery. Amber while charging. Blinks only for Discharge or below your sailing range. Needs power controls on.",
-                      isOn: Binding(get: { store.ledControl }, set: { store.setLEDControl($0) }), disabled: !store.helperInstalled)
+                      subtitle: helperOn ? nil : "Needs power controls on.",
+                      isOn: Binding(get: { store.ledControl }, set: { store.setLEDControl($0) }), disabled: !helperOn)
         } header: { Text("Charge limit") } footer: { conflict }
     }
 
@@ -147,7 +235,10 @@ struct PowerView: View {
 
     /// One-off actions; each ends by itself and the limit takes over again.
     private var chargeNow: some View {
-        Section {
+        let target = dischargeTarget
+        let canSystemDischarge = store.canSetLimit && store.snapshot.pluggedIn == true && !store.topUpActive
+            && target < 100 && (store.snapshot.percent ?? 0) > target
+        return Section {
             LabeledContent {
                 if store.usesSystemLimit {
                     Button(store.topUpActive ? "Stop" : "Top up") { store.toggleTopUp() }
@@ -158,14 +249,19 @@ struct PowerView: View {
             } label: { named("Top up to 100%","Charges to 100% once. Your limit returns when you unplug.") }
             LabeledContent {
                 if store.usesSystemLimit {
-                    Button(store.dischargeActive ? "Stop" : "Discharge") { store.toggleDischarge() }
-                        .disabled(!store.canSetLimit || !(store.dischargeActive || store.canDischargeToLimit))
+                    Button(store.dischargeActive ? "Stop" : "Discharge") {
+                        if !store.dischargeActive && !store.helperInstalled && store.band.upper != target {
+                            store.setLimit(target)
+                        }
+                        store.toggleDischarge()
+                    }
+                    .disabled(!store.canSetLimit || !(store.dischargeActive || canSystemDischarge))
                 } else {
                     Button(store.snapshot.mode == .discharge ? "Discharging…" : "Discharge") { store.runOnBattery() }
                         .disabled(!store.canDischarge || !store.band.valid || store.snapshot.mode == .discharge
                                   || (store.snapshot.percent ?? 0) <= store.band.upper)
                 }
-            } label: { named("Discharge to \(store.band.upper)%","Runs the Mac from the battery with the cable connected until it reaches your limit, with no artificial workload. Stops on unplug, sleep, quit, lost connection or critical heat.") }
+            } label: { named("Discharge to \(target)%","Runs the Mac from the battery with the cable connected until it reaches your limit, with no artificial workload. Stops on unplug, sleep, quit, lost connection or critical heat.") }
             if store.snapshot.mode != .off || store.snapshot.recoveryPending {
                 LabeledContent("MenuSprite is controlling the adapter") {
                     Button("Charge normally") { store.stopBattery() }
@@ -176,6 +272,8 @@ struct PowerView: View {
                 Text(reason).foregroundStyle(.orange)
             } else if store.snapshot.pluggedIn != true {
                 Text("Connect the power adapter to top up or discharge.").foregroundStyle(.secondary)
+            } else if !store.dischargeActive, let percent = store.snapshot.percent, percent <= target {
+                Text("Battery is already at or below \(target)%.").foregroundStyle(.secondary)
             }
         }
     }
@@ -194,38 +292,112 @@ struct PowerView: View {
 
     // MARK: Keep awake
 
+    private var awakeSubtitle: String {
+        if !store.hasRules && store.awakeReason.hasSuffix(" · automation paused") {
+            return "MenuSprite is allowing sleep"
+        }
+        return store.awakeReason
+    }
+
     private var awake: some View {
         Section {
             Toggle(isOn: Binding(get: { store.awake }, set: { $0 ? store.startAwake() : store.stopAwake() })) {
                 VStack(alignment:.leading,spacing:2) {
                     Text("Keep Mac awake")
-                    Text(store.awakeReason).font(.caption).foregroundStyle(store.awake ? .green : .secondary)
+                    Text(awakeSubtitle).font(.caption)
+                        .foregroundStyle(store.awake ? .green : (awakeSubtitle.hasPrefix("Paused") ? .orange : .secondary))
                 }
             }.accessibilityIdentifier("keep-awake")
             Picker("Duration",selection:$store.duration) {
                 ForEach(AwakeDurations.all, id: \.self) { Text(AwakeDurations.title($0)).tag($0) }
             }.onChange(of:store.duration) { _,_ in store.settingsChanged() }
+            Picker("Right-click on menu-bar icon", selection: $store.rightClick) {
+                ForEach(AwakeRightClick.allCases) { Text($0.title).tag($0) }
+            }.onChange(of: store.rightClick) { _, _ in store.settingsChanged() }
+            LabeledContent {
+                IslandShortcutRecorder(shortcut: Binding(get: { store.awakeShortcut }, set: {
+                    store.awakeShortcut = $0; store.settingsChanged(); shortcutTaken = !store.applyAwakeShortcut()
+                }))
+                .help("Click, then press a shortcut with ⌘, ⌥ or ⌃. Press ⌫ or × to clear.")
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Shortcut")
+                    if shortcutTaken {
+                        Text("Another app already uses that shortcut.").font(.caption).foregroundStyle(.orange)
+                    }
+                }
+            }
             Toggle("Keep display on",isOn:$store.keepDisplay)
+            Toggle("Remember state across restarts",isOn:$store.rememberAwake)
+            Toggle("Keep awake when MenuSprite opens",isOn:$store.awakeOnLaunch)
             Toggle("Only on power",isOn:$store.acOnly)
             Toggle("Pause while locked",isOn:$store.pauseWhenLocked)
+            Picker("Stop on battery below", selection: $store.batteryFloor) {
+                Text("Never").tag(0)
+                ForEach([10, 20, 30, 50], id: \.self) { Text("\($0)%").tag($0) }
+            }.onChange(of: store.batteryFloor) { _, _ in store.settingsChanged() }
+            Toggle(isOn: Binding(get: { store.jiggle }, set: { on in
+                if on && !PointerNudge.allowed { PanelInteraction.hold(for: 3); PointerNudge.requestAccess() }
+                pointerAllowed = PointerNudge.allowed
+                store.jiggle = on
+                store.settingsChanged()
+            })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Move pointer slightly")
+                    if store.jiggle && !pointerAllowed {
+                        Text("Needs Accessibility access for MenuSprite.").font(.caption).foregroundStyle(.orange)
+                    }
+                }
+            }
+            if store.jiggle && !pointerAllowed {
+                LabeledContent("") {
+                    Button("Open Accessibility Settings…") {
+                        PanelInteraction.hold(for: 3)
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                }
+            }
+            if store.jiggle {
+                Picker("Move pointer every", selection: $store.jiggleMinutes) {
+                    ForEach([1, 2, 5, 10], id: \.self) { Text("\($0) min").tag($0) }
+                }.onChange(of: store.jiggleMinutes) { _, _ in store.settingsChanged() }
+            }
         } header: {
             titled("Keep awake",tip:"Prevents idle sleep. Choosing Sleep and closing the lid still follow macOS rules.")
         }
         .onChange(of:store.keepDisplay) { _,_ in store.settingsChanged() }
+        .onChange(of:store.rememberAwake) { _,_ in store.settingsChanged() }
+        .onChange(of:store.awakeOnLaunch) { _,_ in store.settingsChanged() }
         .onChange(of:store.acOnly) { _,_ in store.settingsChanged() }
         .onChange(of:store.pauseWhenLocked) { _,_ in store.settingsChanged() }
     }
 
     private var rules: some View {
         Section {
-            Toggle("Power is connected",isOn:$store.autoAC)
-            Toggle("An external display is connected",isOn:$store.autoDisplay)
+            Toggle("Power is connected",isOn:Binding(get: { store.autoAC }, set: { on in
+                store.autoAC = on
+                if on && store.automationPaused { store.resumeRules() }
+                store.settingsChanged()
+            }))
+            Toggle("An external display is connected",isOn:Binding(get: { store.autoDisplay }, set: { on in
+                store.autoDisplay = on
+                if on && store.automationPaused { store.resumeRules() }
+                store.settingsChanged()
+            }))
             ForEach(store.appRules.keys.sorted(),id:\.self) { id in
                 LabeledContent("\(store.appRules[id] ?? id) is running") {
                     Button("Remove") { store.appRules.removeValue(forKey:id); store.settingsChanged() }
                 }
             }
-            LabeledContent("An app is running") { Button("Choose app…") { store.addAppRule() } }
+            LabeledContent("An app is running") {
+                Button("Choose app…") {
+                    let before = store.appRules.count
+                    store.addAppRule()
+                    if store.appRules.count > before && store.automationPaused { store.resumeRules() }
+                }
+            }
             if store.hasRules {
                 LabeledContent {
                     Button(store.automationPaused ? "Resume" : "Pause") {
@@ -237,21 +409,38 @@ struct PowerView: View {
                 }
             }
         } header: {
-            titled("Keep awake automatically when",tip:"Rules pause when you turn keep-awake off and after MenuSprite restarts; resume them here.")
+            titled("Keep awake automatically when",tip:"Rules pause when you turn keep-awake off. With “Remember state across restarts” on, active rules resume automatically after a restart.")
         }
-        .onChange(of:store.autoAC) { _,_ in store.settingsChanged() }
-        .onChange(of:store.autoDisplay) { _,_ in store.settingsChanged() }
     }
 
     private var lid: some View {
         Section {
-            switchRow("Stay awake with the lid closed","Turns off system sleep, including when the lid closes. Needs power controls on, the cable connected and the battery above 20%. Keep the Mac on a ventilated surface. Uses the keep-awake duration, capped at 24 hours, and stops on unplug, timeout, critical heat or lost connection. A disconnected external display may not stay available.",
-                      isOn: Binding(get: { store.snapshot.lidActive }, set: { $0 ? store.startLid() : store.stopLid() }),
-                      disabled: !store.snapshot.lidActive && (!store.snapshot.helperConnected || store.snapshot.pluggedIn != true
-                                || (store.snapshot.percent ?? 0) <= 20 || store.snapshot.sleepDisabled == true))
+            switchRow("Keep going with the lid closed","While Keep awake is on, system sleep is fully disabled, so closing the lid does not sleep the Mac. Given back when Keep awake ends, pauses or reaches its battery floor, and when MenuSprite quits; the helper also lets go on battery at 5%. Prefer using it plugged in and on a ventilated surface.",
+                      isOn: Binding(get: { store.lidClosed }, set: { store.setLidClosed($0) }),
+                      disabled: !store.helperInstalled)
+            if store.lidClosed {
+                switchRow("Dim the display to zero","Dims the display when the lid closes and brings the brightness back when it opens.",
+                          isOn: Binding(get: { store.dimOnLid }, set: { store.dimOnLid = $0; store.settingsChanged() }), disabled: false)
+            }
+            if store.externalSleepDisabled && store.helperInstalled {
+                LabeledContent {
+                    Button(store.lidClosed && store.awake ? "Reset & take over" : "Restore normal sleep") {
+                        store.resetExternalSleepDisable()
+                    }.disabled(store.busy)
+                } label: {
+                    VStack(alignment:.leading,spacing:2) {
+                        Text("System sleep is disabled outside MenuSprite").foregroundStyle(.orange)
+                        Text(store.runningSleepDisabler.map { "\($0) is running and may own it. Turn it off there first, or reset it here." }
+                             ?? "No other sleep utility is running — this is often left behind after deleting another app. MenuSprite won’t take over automatically.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
         } header: { Text("Lid closed") } footer: {
-            if store.snapshot.sleepDisabled == true && !store.snapshot.lidActive {
-                Text("System sleep is already disabled by another utility. Turn it off there first.").foregroundStyle(.orange)
+            if store.externalSleepDisabled && !store.helperInstalled {
+                Text("System sleep is disabled outside MenuSprite. Turn on power controls to reset it if the other utility was removed.").foregroundStyle(.orange)
+            } else if !store.helperInstalled {
+                Text("Turn on power controls above to use closed-lid mode.").foregroundStyle(.secondary)
             }
         }
     }
@@ -312,11 +501,16 @@ struct PowerView: View {
         HStack(spacing:6) { Text(title); InfoTip(tip) }
     }
     /// A switch row whose ⓘ stays readable while the switch itself is unavailable, so the tip can say why.
-    private func switchRow(_ title: String, _ tip: String, isOn: Binding<Bool>, disabled: Bool) -> some View {
+    private func switchRow(_ title: String, _ tip: String, subtitle: String? = nil, isOn: Binding<Bool>, disabled: Bool) -> some View {
         LabeledContent {
             Toggle(title, isOn: isOn).labelsHidden().toggleStyle(.switch).disabled(disabled)
         } label: {
-            named(title, tip).foregroundStyle(disabled ? .secondary : .primary)
+            VStack(alignment: .leading, spacing: 2) {
+                named(title, tip).foregroundStyle(disabled ? .secondary : .primary)
+                if let subtitle {
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                }
+            }
         }
     }
     /// A section header with its explanation behind an ⓘ.
@@ -335,7 +529,7 @@ private struct BoardOptionsSection: View {
     var body: some View {
         Section("This board") {
             Toggle("Power flow",isOn:$options.showFlow)
-            Toggle("Animate flow",isOn:$options.animate)
+            Toggle("Animate flow",isOn:$options.animate).disabled(!options.showFlow)
             Toggle("Battery level",isOn:$options.showBattery)
             Toggle("Power used",isOn:$options.showPower)
             LabeledContent("Readings") { Button("Refresh",action:refresh) }
@@ -351,10 +545,12 @@ final class EnergyBoardOptions: ObservableObject {
     @Published var showBattery: Bool { didSet { save(showBattery,"energy.chart.charge") } }
     @Published var showPower: Bool { didSet { save(showPower,"energy.chart.watts") } }
     var changed: () -> Void = {}
+    private let defaults: UserDefaults
     init(_ defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         func value(_ key: String) -> Bool { defaults.object(forKey:key) as? Bool ?? true }
         showFlow = value("energy.flow"); animate = value("energy.animate")
         showBattery = value("energy.chart.charge"); showPower = value("energy.chart.watts")
     }
-    private func save(_ value: Bool, _ key: String) { UserDefaults.standard.set(value,forKey:key); changed() }
+    private func save(_ value: Bool, _ key: String) { defaults.set(value,forKey:key); changed() }
 }

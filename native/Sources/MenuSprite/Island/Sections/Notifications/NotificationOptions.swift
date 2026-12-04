@@ -1,3 +1,4 @@
+import AppKit
 import IslandKit
 import SwiftUI
 
@@ -58,6 +59,9 @@ struct NotificationsOptionsView: View {
             Text(NotificationsCopy.privacy).font(.caption).foregroundStyle(.secondary)
         }
         .onAppear { store.refreshTrust() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            store.refreshTrust()
+        }
     }
 
     private func option(_ title: String, _ detail: String, isOn: Binding<Bool>) -> some View {

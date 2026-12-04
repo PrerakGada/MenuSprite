@@ -241,8 +241,8 @@ struct StudioPalette: View {
     }
 
     var body: some View {
-        HStack(spacing: 6) {
-            Text("Add").font(.caption).foregroundStyle(.secondary)
+        FlowLayout(spacing: 6) {
+            Text("Add").font(.caption).foregroundStyle(.secondary).padding(.vertical, 5)
             tile("text", "Text", "textformat")
             tile("label", "Small label", "textformat.size.smaller")
             Menu {
@@ -257,8 +257,8 @@ struct StudioPalette: View {
             tile("icon", "Icon", "star")
             tile("bar", "Level bar", "chart.bar.fill")
             tile("battery", "Battery", "battery.75percent")
-            Spacer()
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .controlSize(.small)
     }
     private func tile(_ kind: String, _ title: String, _ symbol: String) -> some View {
@@ -292,10 +292,13 @@ struct NodeActions: View {
                 if !isRoot { Button("Unwrap (keep what is inside)") { model.edit { $0.unwrap(node.id) }; model.selection = nil } }
             }
             if !isRoot {
+                let placement = model.design.root.parent(of: node.id)
+                let canMoveEarlier = (placement?.1 ?? 0) > 0
+                let canMoveLater = placement.map { $0.1 < $0.0.children.count - 1 } ?? false
                 Divider()
-                Button("Move earlier") { model.edit { $0.shift(node.id, by: -1) } }
-                Button("Move later") { model.edit { $0.shift(node.id, by: 1) } }
-                Button("Select the container") { model.selection = model.design.root.parent(of: node.id)?.0.id }
+                Button("Move earlier") { model.edit { $0.shift(node.id, by: -1) } }.disabled(!canMoveEarlier)
+                Button("Move later") { model.edit { $0.shift(node.id, by: 1) } }.disabled(!canMoveLater)
+                Button("Select the container") { model.selection = placement?.0.id }
                 Button("Duplicate") { var copy: String?; model.edit { copy = $0.duplicate(node.id) }; model.selection = copy }
                 Divider()
                 Button("Delete", role: .destructive) { model.deleteSelection() }
@@ -314,9 +317,15 @@ struct StudioOutline: View {
             HStack {
                 Text("Pieces").font(.system(size: 12, weight: .semibold)).textCase(.uppercase).foregroundStyle(.secondary)
                 Spacer()
+                if model.selection != nil {
+                    Button("Quick edit") { model.selection = nil }
+                        .buttonStyle(.borderless).font(.caption).help("Return to quick sprite settings")
+                }
                 if let node = model.selectedNode, node.id != model.design.root.id {
                     Button { model.deleteSelection() } label: { Image(systemName: "trash") }
-                        .buttonStyle(.borderless).help("Delete the selected piece").keyboardShortcut(.delete, modifiers: [])
+                        .buttonStyle(.borderless).help("Delete the selected piece (⌘⌫)")
+                        .keyboardShortcut(.delete, modifiers: .command)
+                        .accessibilityLabel("Delete selected piece")
                 }
             }.padding(.horizontal, 12).padding(.vertical, 10)
             ScrollView {
@@ -424,8 +433,8 @@ struct NodeInspector: View {
                 }.labelsHidden()
                 if node.variable != nil {
                     InspectorField("Full at") {
-                        TextField("100", value: model.node(node.id, \.style.maximum, fallback: 100, coalesce: true), format: .number)
-                            .frame(width: 70)
+                        TextField("100", value: positiveMaximumBinding(node.id), format: .number)
+                            .textFieldStyle(.roundedBorder).frame(width: 74)
                     }
                     Text("Symbols with layers (wifi, speaker.wave.3, cellularbars) fill as many as the value earns.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -439,8 +448,8 @@ struct NodeInspector: View {
                 }.labelsHidden()
                 if node.kind == .bar {
                     InspectorField("Full at") {
-                        TextField("100", value: model.node(node.id, \.style.maximum, fallback: 100, coalesce: true), format: .number)
-                            .frame(width: 70)
+                        TextField("100", value: positiveMaximumBinding(node.id), format: .number)
+                            .textFieldStyle(.roundedBorder).frame(width: 74)
                     }
                 } else {
                     Toggle("Charge drawn inside the battery", isOn: model.node(node.id, \.style.chargeInside, fallback: true))
@@ -458,10 +467,11 @@ struct NodeInspector: View {
                     ColorChoice(value: model.node(node.id, \.style.color, fallback: "inherit"), allowInherit: node.id != model.design.root.id)
                 }
                 if node.kind == .text || node.kind == .icon || node.kind == .bar {
+                    let size = sizeBinding(node)
                     InspectorField(node.kind == .text ? "Size" : (node.kind == .bar ? "Width" : "Size")) {
                         HStack {
-                            Slider(value: sizeBinding(node), in: node.kind == .bar ? 3...20 : 6...22, step: 0.5).frame(width: 150)
-                            Text(String(format: "%.1f pt", node.style.size ?? 12)).monospacedDigit().frame(width: 50, alignment: .trailing)
+                            Slider(value: size, in: node.kind == .bar ? 3...20 : 6...22, step: 0.5).frame(width: 150)
+                            Text(String(format: "%.1f pt", size.wrappedValue)).monospacedDigit().frame(width: 50, alignment: .trailing)
                         }
                     }
                 }
@@ -474,7 +484,7 @@ struct NodeInspector: View {
                     Toggle("Fixed-width digits", isOn: model.node(node.id, \.style.tabular, fallback: true))
                     Toggle("Shrink to fit (small labels)", isOn: model.node(node.id, \.style.shrinkToFit, fallback: false))
                 }
-                if node.kind != .row && node.kind != .column || model.design.root.parent(of: node.id) != nil {
+                if !node.kind.isContainer {
                     InspectorField("Align") {
                         Picker("Align", selection: model.node(node.id, \.style.align, fallback: .center)) {
                             Image(systemName: "text.alignleft").tag(DesignAlign.leading)
@@ -484,7 +494,10 @@ struct NodeInspector: View {
                     }
                 }
                 InspectorField("Opacity") {
-                    Slider(value: model.node(node.id, \.style.opacity, fallback: 1, coalesce: true), in: 0.1...1).frame(width: 150)
+                    HStack {
+                        Slider(value: model.node(node.id, \.style.opacity, fallback: 1, coalesce: true), in: 0.1...1).frame(width: 150)
+                        Text("\(Int(round(node.style.opacity * 100)))%").monospacedDigit().frame(width: 42, alignment: .trailing)
+                    }
                 }
                 if node.id != model.design.root.id {
                     Toggle("Hidden (rules can show it)", isOn: model.node(node.id, \.style.hidden, fallback: false))
@@ -496,6 +509,10 @@ struct NodeInspector: View {
         let fallback: Double = node.kind == .icon ? 14 : (node.kind == .bar ? 9 : 12)
         return Binding(get: { model.design.node(node.id)?.style.size ?? fallback },
                        set: { value in model.edit(coalesce: true) { $0.root.update(node.id) { $0.style.size = value } } })
+    }
+    private func positiveMaximumBinding(_ id: String) -> Binding<Double> {
+        Binding(get: { model.design.node(id)?.style.maximum ?? 100 },
+                set: { value in model.edit(coalesce: true) { $0.root.update(id) { $0.style.maximum = max(0.01, value.isFinite ? value : 100) } } })
     }
 
     @ViewBuilder private func layout(_ node: DesignNode) -> some View {
@@ -515,11 +532,14 @@ struct NodeInspector: View {
                 }
                 InspectorField("Spread") {
                     Picker("Spread", selection: model.node(node.id, \.style.justify, fallback: .center)) {
-                        ForEach(DesignJustify.allCases.filter { node.kind == .column || $0 != .even }, id: \.self) { Text($0.title).tag($0) }
+                        ForEach(DesignJustify.allCases.filter { node.kind == .column || $0 != .even || $0 == node.style.justify }, id: \.self) { Text($0.title).tag($0) }
                     }.labelsHidden().frame(width: 150)
                 }
                 InspectorField("Side padding") {
-                    Slider(value: model.node(node.id, \.style.padding, fallback: 0, coalesce: true), in: 0...12, step: 0.5).frame(width: 150)
+                    HStack {
+                        Slider(value: model.node(node.id, \.style.padding, fallback: 0, coalesce: true), in: 0...12, step: 0.5).frame(width: 150)
+                        Text(String(format: "%.1f pt", node.style.padding)).monospacedDigit().frame(width: 50, alignment: .trailing)
+                    }
                 }
             }
         }
@@ -557,7 +577,7 @@ struct SegmentEditor: View {
             FlowLayout(spacing: 5) {
                 ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in chip(index, segment) }
                 Menu {
-                    Button("Typed text") { setSegments(segments + [.literal(" ")]) }
+                    Button("Typed text") { setSegments(segments + [.literal("")]) }
                     if !model.design.variables.isEmpty {
                         Section("Values") {
                             ForEach(model.design.variables) { variable in
@@ -573,7 +593,9 @@ struct SegmentEditor: View {
                 TextField("{value}%", text: Binding(get: { TextTemplate.string(segments) },
                                                      set: { setSegments(TextTemplate.parse($0), coalesce: true) }))
                     .textFieldStyle(.roundedBorder).font(.system(.body, design: .monospaced))
-                Text("Values are written in braces by their key: " + model.design.variables.map { "{\($0.id)}" }.joined(separator: " "))
+                Text(model.design.variables.isEmpty
+                     ? "Add a value on the right to insert live readings as {key}."
+                     : "Values are written in braces by their key: " + model.design.variables.map { "{\($0.id)}" }.joined(separator: " "))
                     .font(.caption).foregroundStyle(.secondary)
             }.font(.caption)
         }
@@ -601,8 +623,8 @@ struct SegmentEditor: View {
                     Button(other.name) { var next = segments; next[index] = .value(other.id); setSegments(next) }
                 }
                 Divider()
-                Button("Move left") { var next = segments; if index > 0 { next.swapAt(index, index - 1); setSegments(next) } }
-                Button("Move right") { var next = segments; if index < next.count - 1 { next.swapAt(index, index + 1); setSegments(next) } }
+                Button("Move left") { var next = segments; if index > 0 { next.swapAt(index, index - 1); setSegments(next) } }.disabled(index == 0)
+                Button("Move right") { var next = segments; if index < next.count - 1 { next.swapAt(index, index + 1); setSegments(next) } }.disabled(index >= segments.count - 1)
                 Button("Remove", role: .destructive) { var next = segments; next.remove(at: index); setSegments(next) }
             } label: {
                 HStack(spacing: 5) {
@@ -633,9 +655,13 @@ private struct QuickEdit: View {
     @ObservedObject var store: MonitoringStore
 
     private var labels: [DesignNode] {
-        model.design.root.flattened.filter { $0.kind == .text && $0.referencedVariables.isEmpty }
+        model.design.root.flattened.filter {
+            $0.kind == .text && $0.referencedVariables.isEmpty
+                && !($0.name == "Lift" && TextTemplate.string($0.segments).trimmingCharacters(in: .whitespaces).isEmpty)
+        }
     }
     private var icons: [DesignNode] { model.design.root.flattened.filter { $0.kind == .icon } }
+    private var hasResizable: Bool { model.design.root.flattened.contains { $0.kind == .text || $0.kind == .icon || $0.kind == .bar } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -652,7 +678,7 @@ private struct QuickEdit: View {
                 InspectorField(labels.count == 1 ? "Label" : "Labels") {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(labels) { label in
-                            TextField("Label", text: Binding(
+                            TextField(label.name.isEmpty ? "Label" : label.name, text: Binding(
                                 get: { TextTemplate.string(model.design.node(label.id)?.segments ?? []) },
                                 set: { value in model.edit(coalesce: true) { $0.root.update(label.id) { $0.segments = [.literal(value)] } } }))
                                 .textFieldStyle(.roundedBorder).frame(maxWidth: 200)
@@ -663,10 +689,12 @@ private struct QuickEdit: View {
             InspectorField("Colour") {
                 ColorChoice(value: model.node(model.design.root.id, \.style.color, fallback: "auto"), allowInherit: false)
             }
-            InspectorField("Size") {
-                HStack {
-                    Button { resize(-1) } label: { Label("Smaller", systemImage: "textformat.size.smaller") }
-                    Button { resize(1) } label: { Label("Larger", systemImage: "textformat.size.larger") }
+            if hasResizable {
+                InspectorField("Size") {
+                    HStack {
+                        Button { resize(-1) } label: { Label("Smaller", systemImage: "textformat.size.smaller") }
+                        Button { resize(1) } label: { Label("Larger", systemImage: "textformat.size.larger") }
+                    }
                 }
             }
             InspectorField("Icon") {
@@ -710,12 +738,14 @@ private struct QuickEdit: View {
             design.variables[index].name = metric.name
         }
     }
-    /// Every text one point smaller or larger, so the sprite keeps its proportions.
+    /// Every text, icon and bar one point smaller or larger, so the sprite keeps its proportions.
     private func resize(_ delta: Double) {
         model.edit { design in
             func walk(_ node: inout DesignNode) {
                 if node.kind == .text || node.kind == .icon {
                     node.style.size = min(22, max(6, (node.style.size ?? (node.kind == .icon ? 14 : 12)) + delta))
+                } else if node.kind == .bar {
+                    node.style.size = min(20, max(3, (node.style.size ?? 9) + delta))
                 }
                 for index in node.children.indices { walk(&node.children[index]) }
             }

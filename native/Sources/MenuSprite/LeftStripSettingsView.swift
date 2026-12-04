@@ -23,6 +23,12 @@ struct LeftStripControls: View {
             .accessibilityIdentifier("left-strip-enabled")
 
             Group {
+                if placement.enabled && placement.leftCount == 0 {
+                    Text(compact
+                         ? "No sprites are on the left strip yet. Move one below or from Left strip settings."
+                         : "No sprites are on the left strip yet — pick Left on any sprite below to move it there.")
+                        .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 section("Under the sprites") {
                     Picker("Under the sprites", selection: $placement.background) {
                         ForEach(SpritePlacement.Background.allCases) { Text($0.title).tag($0) }
@@ -37,8 +43,11 @@ struct LeftStripControls: View {
                     }
                     .pickerStyle(.radioGroup).labelsHidden()
                     if placement.reveal == .hover {
+                        let delays = SpritePlacement.hoverDelays.contains(placement.hoverDelay)
+                            ? SpritePlacement.hoverDelays
+                            : (SpritePlacement.hoverDelays + [placement.hoverDelay]).sorted()
                         Picker("Menus after resting for", selection: $placement.hoverDelay) {
-                            ForEach(SpritePlacement.hoverDelays, id: \.self) { Text("\($0.formatted()) s").tag($0) }
+                            ForEach(delays, id: \.self) { Text("\($0.formatted()) s").tag($0) }
                         }
                         .fixedSize()
                     }
@@ -52,7 +61,9 @@ struct LeftStripControls: View {
 
     @ViewBuilder private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            if !compact { Text(title).font(.system(size: 13, weight: .semibold)) }
+            Text(title)
+                .font(.system(size: compact ? 11 : 13, weight: compact ? .medium : .semibold))
+                .foregroundStyle(compact ? .secondary : .primary)
             content()
         }
     }
@@ -89,6 +100,7 @@ struct ScreenRecordingNote: View {
                 }
             }
         }
+        .onAppear { allowed = CGPreflightScreenCaptureAccess() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             allowed = CGPreflightScreenCaptureAccess()
         }
@@ -96,6 +108,7 @@ struct ScreenRecordingNote: View {
 
     /// The first time, macOS shows its own prompt; after that it only answers no, so the settings pane opens.
     private func allow() {
+        PanelInteraction.hold(for: 3)
         if !asked {
             asked = true
             allowed = CGRequestScreenCaptureAccess()
@@ -134,7 +147,9 @@ struct LeftStripPage: View {
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Sprites on the strip").font(.system(size: 13, weight: .semibold))
-                    Text("Drag them on the strip to reorder. A sprite hidden from the menu bar sits nowhere.")
+                    Text(placement.enabled
+                         ? "Drag them on the strip to reorder. A sprite hidden from the menu bar sits nowhere."
+                         : "Turn on “Use the left strip” above to place sprites on the left side.")
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                     let sprites = store.sprites
                     if sprites.isEmpty {
@@ -144,7 +159,9 @@ struct LeftStripPage: View {
                         HStack(spacing: 10) {
                             Image(systemName: config.symbol).frame(width: 18)
                             Text(config.name).lineLimit(1)
-                            if !config.showInMenuBar {
+                            if !config.enabled {
+                                Text("paused").font(.caption).foregroundStyle(.secondary)
+                            } else if !config.showInMenuBar {
                                 Text("hidden").font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()

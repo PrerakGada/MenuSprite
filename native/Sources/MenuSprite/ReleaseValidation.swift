@@ -1,4 +1,5 @@
 import AppKit
+import AppUpdates
 import PowerControl
 import PermissionModel
 import CryptoKit
@@ -49,6 +50,15 @@ final class ReleaseValidation {
         // Feedback is posted only from an ordinary launch, only on Send; a validation launch has no live sender.
         check("Feedback cannot be sent from a validation launch, and no feedback window opens at launch",
               !FeedbackWindowController.sendsForReal && !FeedbackWindowController.shared.isOpen)
+        // Self-updates: Sparkle keys and framework are bundled, XPCServices stripped, and no updater starts in validation.
+        let bundleKeysValid = (try? AppUpdateBundleKeys.verify(Bundle.main.infoDictionary ?? [:])) != nil
+        check("Sparkle Info.plist keys match the releases appcast and EdDSA public key", bundleKeysValid)
+        let sparkleFramework = contents.appendingPathComponent("Frameworks/Sparkle.framework")
+        check("Sparkle.framework is bundled without XPCServices",
+              FileManager.default.fileExists(atPath: sparkleFramework.path)
+              && !FileManager.default.fileExists(atPath: sparkleFramework.appendingPathComponent("Versions/B/XPCServices").path)
+              && !FileManager.default.fileExists(atPath: sparkleFramework.appendingPathComponent("XPCServices").path))
+        check("No Sparkle updater starts during a validation launch", SparkleAppUpdater.startsMade == 0)
         let configurations = app.monitoringStore.sprites
         check("Fresh install has six configured items", configurations.count == 6)
         check("Battery item among fresh-install defaults", configurations.contains { $0.metricIDs == ["battery.charge"] })
@@ -81,9 +91,9 @@ final class ReleaseValidation {
         store.stopAwake()
         check("Explicit stop pauses rules and releases assertions",store.automationPaused && store.assertionIDs.isEmpty)
         store.resumeRules(); store.duration = 0.3; store.startAwake(); store.handleSleep()
-        check("Sleep releases manual session and assertions",store.manualUntil == nil && store.assertionIDs.isEmpty)
+        check("Sleep pauses manual session and releases assertions", store.manualUntil != nil && store.assertionIDs.isEmpty)
         store.resumeAfterSleep(); try await pause(0.6)
-        check("Old timer does not pause rules after wake",store.awake && !store.automationPaused)
+        check("Old timer expires cleanly without pausing rules after wake", store.manualUntil == nil && store.awake && !store.automationPaused)
         store.setSessionActive(false)
         check("Inactive session releases assertion",store.assertionIDs.isEmpty)
         store.setSessionActive(true)

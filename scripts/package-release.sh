@@ -8,8 +8,20 @@ app_path="$repo_root/native/.build/public-preview/MenuSprite.app"
 asset_name="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["archive_asset"])' "$repo_root/distribution/version.json")"
 mkdir -p "$release_root"
 "$repo_root/scripts/build-native.sh" --public-preview
-/usr/bin/codesign --verify --strict -R '=anchor apple generic and identifier "in.prerakgada.MenuSprite" and certificate leaf[subject.OU] = "RC63N3VU27" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$app_path"
+/usr/bin/codesign --verify --strict --deep -R '=anchor apple generic and identifier "in.prerakgada.MenuSprite" and certificate leaf[subject.OU] = "RC63N3VU27" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$app_path"
 "$repo_root/scripts/verify-power-helper.sh" "$app_path" --developer-id
+# Sparkle (self-updates): framework and helpers signed with Developer ID + hardened runtime, no XPCServices.
+sparkle_path="$app_path/Contents/Frameworks/Sparkle.framework"
+[[ -d "$sparkle_path" && ! -e "$sparkle_path/Versions/B/XPCServices" && ! -e "$sparkle_path/XPCServices" ]] || {
+    echo 'Sparkle.framework is missing or still contains XPCServices.' >&2; exit 1
+}
+developer_id_any='=anchor apple generic and certificate leaf[subject.OU] = "RC63N3VU27" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
+for sparkle_part in "$sparkle_path/Versions/B/Autoupdate" "$sparkle_path/Versions/B/Updater.app" "$sparkle_path"; do
+    /usr/bin/codesign --verify --strict -R "$developer_id_any" "$sparkle_part"
+    [[ "$(/usr/bin/codesign --display --verbose=2 "$sparkle_part" 2>&1)" == *"flags="*"(runtime)"* ]] || {
+        echo "No hardened runtime on $sparkle_part." >&2; exit 1
+    }
+done
 if [[ "$(/usr/bin/lipo -archs "$app_path/Contents/MacOS/MenuSprite")" != 'arm64' ]]; then
     echo 'Release architecture is not the declared arm64 target.' >&2; exit 1
 fi
@@ -45,3 +57,4 @@ dmg_name="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["dmg
 dmg_path="$release_root/$dmg_name"
 "$repo_root/scripts/build-dmg.sh" "$app_path" "$dmg_path"
 "$repo_root/scripts/notarize-dmg.sh" "$dmg_path"
+echo "Next: python3 scripts/generate-appcast.py \"$release_root/$asset_name\" \"$release_root/appcast.xml\""

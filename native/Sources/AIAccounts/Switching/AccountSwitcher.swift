@@ -14,6 +14,7 @@ public enum SwitchingError: Error, Sendable, Equatable, LocalizedError {
     case codexKeyringMode
     case codexSessionExpired(String)
     case cliNotFound(AIProvider)
+    case unsupportedProvider(AIProvider)
     case configUnreadable(String)
     case stateFileUnreadable(String)
     case restoredAfterFailure(String)
@@ -28,9 +29,14 @@ public enum SwitchingError: Error, Sendable, Equatable, LocalizedError {
         case .savedCredentialUnreadable(let provider, let email): "The saved \(provider.title) login for \(email) is unreadable. Sign in and save it again."
         case .liveLoginMissing(let provider): "No signed-in \(provider.title) login to save."
         case .liveLoginUnreadable(let provider):
-            provider == .claude
-                ? "The live Claude Code keychain item is not a login MenuSprite can save, so nothing was changed."
-                : "~/.codex/auth.json is not a ChatGPT login MenuSprite can save, so nothing was changed."
+            switch provider {
+            case .claude:
+                "The live Claude Code keychain item is not a login MenuSprite can save, so nothing was changed."
+            case .codex:
+                "~/.codex/auth.json is not a ChatGPT login MenuSprite can save, so nothing was changed."
+            case .antigravity:
+                "Antigravity manages its own sign-in; MenuSprite reads usage without saving credentials."
+            }
         case .liveIdentityUnknown(let provider):
             "Can't tell which \(provider.title) account is signed in, so its login can't be saved before switching. Sign in again, then use Save current login."
         case .liveIdentityUnconfirmed(let reason): "\(reason) Nothing was changed."
@@ -39,7 +45,14 @@ public enum SwitchingError: Error, Sendable, Equatable, LocalizedError {
         case .codexKeyringMode:
             #"Codex keyring credential storage is not supported yet. Set cli_auth_credentials_store = "file" in ~/.codex/config.toml and run codex login."#
         case .codexSessionExpired(let email): "The saved Codex session for \(email) expired. Use Add account… to sign in again."
-        case .cliNotFound(let provider): provider == .claude ? "Claude Code (claude) was not found." : "Codex CLI (codex) was not found."
+        case .cliNotFound(let provider):
+            switch provider {
+            case .claude: "Claude Code (claude) was not found."
+            case .codex: "Codex CLI (codex) was not found."
+            case .antigravity: "Antigravity CLI (agy) was not found."
+            }
+        case .unsupportedProvider(let provider):
+            "\(provider.title) does not support account switching in MenuSprite."
         case .configUnreadable(let reason): "Could not read Claude Switcher's accounts.json: \(reason)"
         case .stateFileUnreadable(let reason): "Could not read ~/.claude.json: \(reason)"
         case .restoredAfterFailure(let reason): "Switch failed and the previous login was restored: \(reason)"
@@ -78,12 +91,16 @@ public struct AccountsOverview: Sendable, Equatable {
     /// `SwitcherAccount.id`s whose saved keychain copy exists and parses.
     public var savedCredentials: Set<String>
     public var codexUsesKeyring: Bool
+    /// Whether the Antigravity CLI (`agy`) is installed on this Mac.
+    public var antigravityInstalled: Bool
     public var problems: [String]
 
     public init(config: SwitcherConfig = SwitcherConfig(), live: [AIProvider: LiveLogin] = [:],
-                savedCredentials: Set<String> = [], codexUsesKeyring: Bool = false, problems: [String] = []) {
+                savedCredentials: Set<String> = [], codexUsesKeyring: Bool = false,
+                antigravityInstalled: Bool = false, problems: [String] = []) {
         self.config = config; self.live = live; self.savedCredentials = savedCredentials
-        self.codexUsesKeyring = codexUsesKeyring; self.problems = problems
+        self.codexUsesKeyring = codexUsesKeyring; self.antigravityInstalled = antigravityInstalled
+        self.problems = problems
     }
 
     public func liveEmail(_ provider: AIProvider) -> String? { live[provider]?.email }
@@ -128,10 +145,11 @@ public struct AccountSwitcher: Sendable {
         for account in result.config.accounts where savedCredential(account.provider, email: account.email) != nil {
             result.savedCredentials.insert(account.id)
         }
-        for provider in AIProvider.allCases {
+        for provider in AIProvider.switchable {
             do { result.live[provider] = try liveLogin(provider, config: result.config) } catch { result.problems.append(error.localizedDescription) }
         }
         result.codexUsesKeyring = codexUsesKeyring()
+        result.antigravityInstalled = Self.findExecutable("agy") != nil
         return result
     }
 
@@ -146,6 +164,8 @@ public struct AccountSwitcher: Sendable {
         case .codex:
             guard let raw = try readLiveCodex(), let credential = CodexCredential(json: raw) else { return nil }
             return LiveLogin(provider: .codex, email: credential.email, plan: credential.plan, tokenFingerprint: credential.tokenFingerprint)
+        case .antigravity:
+            return nil
         }
     }
 
@@ -187,6 +207,8 @@ public struct AccountSwitcher: Sendable {
                 }
             }
             return try await gate.run { try self.switchCodex(to: email) }
+        case .antigravity:
+            throw SwitchingError.unsupportedProvider(.antigravity)
         }
     }
 
@@ -356,6 +378,8 @@ public struct AccountSwitcher: Sendable {
                 email: email, subscriptionType: "chatgpt", orgName: "", active: true, keychainAccount: email, provider: .codex)
             if let plan = credential.plan { account.subscriptionType = plan }
             try writeSaved(.codex, email: email, account: savedAccountName(account), value: credential.formatted(pretty: false))
+        case .antigravity:
+            throw SwitchingError.unsupportedProvider(.antigravity)
         }
         config.upsert(account)
         config.setActive(provider, email: account.email)
@@ -390,6 +414,7 @@ public struct AccountSwitcher: Sendable {
     /// Opens Terminal with the CLI's own sign-in. Nothing is logged out or deleted first; the CLI
     /// replaces the live login itself when sign-in completes. Returns the script to delete afterwards.
     public func launchSignIn(_ provider: AIProvider) throws -> URL {
+        guard provider.supportsAccountSwitching else { throw SwitchingError.unsupportedProvider(provider) }
         if provider == .codex, codexUsesKeyring() { throw SwitchingError.codexKeyringMode }
         guard let binary = Self.findExecutable(provider == .claude ? "claude" : "codex") else { throw SwitchingError.cliNotFound(provider) }
         let quoted = "'" + binary.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
@@ -462,10 +487,12 @@ public struct AccountSwitcher: Sendable {
 
     /// The saved copy's text when it exists and parses.
     func savedCredential(_ provider: AIProvider, email: String) -> String? {
-        guard let raw = try? keychain.readPassword(service: paths.savedService(provider, email: email), account: nil) else { return nil }
+        guard provider.supportsAccountSwitching,
+              let raw = try? keychain.readPassword(service: paths.savedService(provider, email: email), account: nil) else { return nil }
         switch provider {
         case .claude: return ClaudeCredential(json: raw) == nil ? nil : raw
         case .codex: return CodexCredential(json: raw) == nil ? nil : raw
+        case .antigravity: return nil
         }
     }
 

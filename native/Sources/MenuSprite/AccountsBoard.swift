@@ -10,8 +10,8 @@ final class AccountsPanelController: NSObject, NSWindowDelegate {
     private let store: AccountsStore
     private var panel: AccountsPanel?
     private weak var anchorWindow: NSWindow?
-    private var eventMonitors: [Any] = []
-    private var observers: [NSObjectProtocol] = []
+    private var anchorRect: NSRect?
+    private var dismissal: BoardDismissal?
 
     init(store: AccountsStore) {
         self.store = store
@@ -26,14 +26,15 @@ final class AccountsPanelController: NSObject, NSWindowDelegate {
     func show(anchor: NSRect?, anchorWindow: NSWindow?) {
         if let panel { panel.makeKeyAndOrderFront(nil); return }
         self.anchorWindow = anchorWindow
+        self.anchorRect = anchor
         let screen = anchorWindow?.screen ?? NSScreen.main
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1000, height: 850)
-        let anchor = anchor ?? NSRect(x: visible.maxX - 20, y: visible.maxY + 6, width: 1, height: 1)
+        let resolvedAnchor = anchor ?? NSRect(x: visible.maxX - 20, y: visible.maxY + 6, width: 1, height: 1)
         let width: CGFloat = 440
         // The compact board (17 Nov) fits three accounts in about 460 pt; more accounts scroll.
         let height = max(420, min(640, visible.height - 20))
-        let origin = NSPoint(x: min(max(anchor.midX - width / 2, visible.minX + 8), visible.maxX - width - 8),
-                             y: max(visible.minY + 8, anchor.minY - height - 6))
+        let origin = NSPoint(x: min(max(resolvedAnchor.midX - width / 2, visible.minX + 8), visible.maxX - width - 8),
+                             y: max(visible.minY + 8, resolvedAnchor.minY - height - 6))
         let panel = AccountsPanel(contentRect: NSRect(origin: origin, size: NSSize(width: width, height: height)),
                                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.title = "MenuSprite — AI Accounts"
@@ -58,54 +59,40 @@ final class AccountsPanelController: NSObject, NSWindowDelegate {
         installDismissal()
     }
 
-    func close() { panel?.close() }
+    func close() {
+        dismissal?.stop()
+        dismissal = nil
+        panel?.close()
+    }
 
     func windowWillClose(_ notification: Notification) {
         guard notification.object as? NSWindow === panel else { return }
-        for monitor in eventMonitors { NSEvent.removeMonitor(monitor) }
-        eventMonitors = []
-        for observer in observers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
-        observers = []
+        dismissal?.stop()
+        dismissal = nil
         store.closed()
         panel?.contentViewController = nil
         panel?.delegate = nil
         panel?.dismiss = nil
         panel?.reload = nil
         panel = nil
+        anchorRect = nil
     }
 
-    /// Closes on outside clicks, app switches, sleep and Space changes, like the other boards. Clicks on
-    /// the sprite that opened the board are left to its button, which toggles the board.
+    /// Closes on outside clicks, Escape, key/active loss, app switches, sleep and Space changes.
+    /// Left-clicks on the sprite that opened the board are left to its button, which toggles the board.
     private func installDismissal() {
-        if let global = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown], handler: { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, !PanelInteraction.holdsBoards, !PanelAnchor.pointerIsOver(self.anchorWindow) else { return }
-                self.close()
-            }
-        }) { eventMonitors.append(global) }
-        if let local = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown], handler: { [weak self] event in
-            MainActor.assumeIsolated {
-                guard !PanelInteraction.holdsBoards else { return }
-                if let self, event.window !== self.panel, event.window !== self.anchorWindow,
-                   !PanelAnchor.pointerIsOver(self.anchorWindow) { self.close() }
-            }
-            return event
-        }) { eventMonitors.append(local) }
-        let workspace = NSWorkspace.shared.notificationCenter
-        for name in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.willSleepNotification,
-                     NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.activeSpaceDidChangeNotification] {
-            observers.append(workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
-                let activatedPID = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
-                MainActor.assumeIsolated {
-                    guard !PanelInteraction.holdsBoards else { return }
-                    if let activatedPID {
-                        if activatedPID == ProcessInfo.processInfo.processIdentifier { return }
-                        if NSWorkspace.shared.frontmostApplication?.processIdentifier != activatedPID { return }
-                    }
-                    self?.close()
-                }
-            })
-        }
+        dismissal?.stop()
+        let watcher = BoardDismissal(
+            window: { [weak self] in self?.panel },
+            pointerIsOverAnchor: { [weak self] in
+                guard let self else { return false }
+                return PanelAnchor.pointerIsOver(anchorRect: self.anchorRect, in: self.anchorWindow)
+            },
+            allowSecondaryAnchorToggle: false,
+            onDismiss: { [weak self] in self?.close() }
+        )
+        watcher.start()
+        dismissal = watcher
     }
 }
 
@@ -127,9 +114,237 @@ final class AccountsPanel: NSPanel {
 /// click on that item alone: otherwise the mouse-down closes the panel and the item's action, arriving
 /// after it, finds the panel closed and opens it again — a second click could never close it.
 enum PanelAnchor {
+    @MainActor
     static func pointerIsOver(_ itemWindow: NSWindow?) -> Bool {
-        guard let itemWindow, itemWindow.isVisible else { return false }
+        guard let itemWindow, itemWindow.isVisible, !itemWindow.ignoresMouseEvents, itemWindow.alphaValue > 0.01 else { return false }
         return itemWindow.frame.insetBy(dx: -2, dy: -2).contains(NSEvent.mouseLocation)
+    }
+
+    /// Checks a specific anchor rect when known (essential on LeftStrip where `window` is the whole strip
+    /// shared by many sprites), falling back to the window frame when no rect was supplied.
+    @MainActor
+    static func pointerIsOver(anchorRect: NSRect?, in window: NSWindow?) -> Bool {
+        guard let window, window.isVisible, !window.ignoresMouseEvents, window.alphaValue > 0.01 else { return false }
+        if let anchorRect {
+            return anchorRect.insetBy(dx: -3, dy: -2).contains(NSEvent.mouseLocation)
+        }
+        return window.frame.insetBy(dx: -2, dy: -2).contains(NSEvent.mouseLocation)
+    }
+
+    /// True when `candidate` is `root` itself, a child popover/sheet owned by `root` (such as an InfoTip
+    /// popover inside Power Controls), or an AppKit menu tracking window (Picker dropdown / Menu).
+    @MainActor
+    static func isOwnedWindow(_ candidate: NSWindow?, of root: NSWindow?) -> Bool {
+        guard let candidate, let root else { return false }
+        if candidate === root { return true }
+        var current: NSWindow? = candidate
+        var visited: Set<ObjectIdentifier> = []
+        while let win = current, visited.insert(ObjectIdentifier(win)).inserted {
+            if win === root || win.sheetParent === root { return true }
+            current = win.parent ?? win.sheetParent
+        }
+        func containsChild(_ parent: NSWindow) -> Bool {
+            for child in parent.childWindows ?? [] {
+                if child === candidate || containsChild(child) { return true }
+            }
+            return false
+        }
+        if containsChild(root) { return true }
+        let name = candidate.className
+        if name.contains("MenuWindow") || name.contains("NSMenu") { return true }
+        return false
+    }
+
+    @MainActor
+    static func hasOwnedKeyWindow(_ root: NSWindow?) -> Bool {
+        guard let root else { return false }
+        if root.attachedSheet != nil { return true }
+        return isOwnedWindow(NSApp.keyWindow, of: root)
+    }
+}
+
+/// Unified, Accessibility-free dismissal for every menu-bar panel and popover (right-side AND left-strip).
+/// Closes reliably on: outside clicks (global + local monitors), Escape, losing key/active focus,
+/// app switches, sleep, session resign, and Space changes — while keeping child popovers (InfoTip)
+/// and Picker menus working and letting a second click on the anchor toggle the board closed.
+@MainActor
+final class BoardDismissal {
+    private let window: () -> NSWindow?
+    private let pointerIsOverAnchor: () -> Bool
+    private let allowSecondaryAnchorToggle: Bool
+    private let onDismiss: () -> Void
+    private var eventMonitors: [Any] = []
+    private var observers: [(NotificationCenter, NSObjectProtocol)] = []
+    private var menuTrackingDepth = 0
+    private var anchorClickAt: Double = -.infinity
+    private var active = false
+
+    init(window: @escaping () -> NSWindow?,
+         pointerIsOverAnchor: @escaping () -> Bool,
+         allowSecondaryAnchorToggle: Bool = false,
+         onDismiss: @escaping () -> Void) {
+        self.window = window
+        self.pointerIsOverAnchor = pointerIsOverAnchor
+        self.allowSecondaryAnchorToggle = allowSecondaryAnchorToggle
+        self.onDismiss = onDismiss
+    }
+
+    func start() {
+        stop()
+        active = true
+
+        // 1. Global mouse clicks (outside MenuSprite — works without Accessibility permission).
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown], handler: { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self, self.active,
+                      !PanelInteraction.isSuspended,
+                      !ScreenshotInProgress.isActiveNow else { return }
+                if self.isAnchorToggleClick(event) { return }
+                self.triggerDismiss()
+            }
+        }) { eventMonitors.append(global) }
+
+        // 2. Local mouse clicks (inside MenuSprite, outside this board and its child popovers/menus).
+        if let local = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown], handler: { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self, self.active,
+                      self.menuTrackingDepth == 0,
+                      !PanelInteraction.isSuspended,
+                      !ScreenshotInProgress.isActiveNow else { return }
+                if PanelAnchor.isOwnedWindow(event.window, of: self.window()) { return }
+                if self.isAnchorToggleClick(event) { return }
+                self.triggerDismiss()
+            }
+            return event
+        }) { eventMonitors.append(local) }
+
+        // 3. Escape key closes the board unconditionally (including `.applicationDefined` NSPopovers),
+        // unless a child popover/sheet or menu is currently open to take Escape first.
+        if let keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown], handler: { [weak self] event in
+            let handled = MainActor.assumeIsolated { () -> Bool in
+                guard let self, self.active, self.menuTrackingDepth == 0 else { return false }
+                guard event.keyCode == 53 else { return false }
+                let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                    .subtracting([.capsLock, .numericPad, .function])
+                guard modifiers.isEmpty else { return false }
+                guard let boardWindow = self.window(), event.window === boardWindow else { return false }
+                if boardWindow.attachedSheet != nil { return false }
+                if (boardWindow.childWindows ?? []).contains(where: \.isVisible) { return false }
+                self.triggerDismiss()
+                return true
+            }
+            return handled ? nil : event
+        }) { eventMonitors.append(keyMonitor) }
+
+        let center = NotificationCenter.default
+        // Track AppKit menu tracking (Picker dropdowns, SwiftUI Menu) so selecting an item never closes the board.
+        observers.append((center, center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.menuTrackingDepth += 1 }
+        }))
+        observers.append((center, center.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { guard let self else { return }; self.menuTrackingDepth = max(0, self.menuTrackingDepth - 1) }
+        }))
+
+        // 4. Losing key focus (e.g., clicking already-frontmost app, Desktop, Spotlight, Secure Input window, ⌘-Tab).
+        // Evaluated on the next main-queue turn so child popovers (InfoTip) have finished becoming key.
+        if let boardWindow = window() {
+            observers.append((center, center.addObserver(forName: NSWindow.didResignKeyNotification, object: boardWindow, queue: .main) { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self, self.active,
+                              self.menuTrackingDepth == 0,
+                              !PanelInteraction.holdsBoards else { return }
+                        guard let win = self.window(), !win.isKeyWindow else { return }
+                        if PanelAnchor.hasOwnedKeyWindow(win) { return }
+                        if (win.childWindows ?? []).contains(where: \.isVisible) { return }
+                        if self.anchorToggleInFlight { return }
+                        self.triggerDismiss()
+                    }
+                }
+            }))
+        }
+
+        // 5. App resignation when MenuSprite was active (e.g. AppWindow was open or a control activated the app).
+        observers.append((center, center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.active,
+                      self.menuTrackingDepth == 0,
+                      !PanelInteraction.holdsBoards else { return }
+                if self.anchorToggleInFlight { return }
+                self.triggerDismiss()
+            }
+        }))
+
+        // 6. Workspace transitions (another app activated, sleep, fast-user-switch, Space change).
+        let workspace = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.willSleepNotification,
+                     NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.activeSpaceDidChangeNotification] {
+            observers.append((workspace, workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
+                let activatedPID = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
+                MainActor.assumeIsolated {
+                    guard let self, self.active, !PanelInteraction.holdsBoards else { return }
+                    if let activatedPID {
+                        if activatedPID == ProcessInfo.processInfo.processIdentifier { return }
+                        if NSWorkspace.shared.frontmostApplication?.processIdentifier != activatedPID { return }
+                    }
+                    self.triggerDismiss()
+                }
+            }))
+        }
+    }
+
+    func stop() {
+        active = false
+        menuTrackingDepth = 0
+        anchorClickAt = -.infinity
+        for monitor in eventMonitors { NSEvent.removeMonitor(monitor) }
+        eventMonitors = []
+        for (center, observer) in observers { center.removeObserver(observer) }
+        observers = []
+    }
+
+    /// True while a toggle click on the anchor button is in progress (including trackpad tap-to-click
+    /// where mouseUp may already have released before the async resign-key check runs).
+    private var anchorToggleInFlight: Bool {
+        if ProcessInfo.processInfo.systemUptime - anchorClickAt < 0.35 { return true }
+        return NSEvent.pressedMouseButtons != 0 && pointerIsOverAnchor()
+    }
+
+    private func isAnchorToggleClick(_ event: NSEvent) -> Bool {
+        guard pointerIsOverAnchor() else { return false }
+        let isPrimary = event.type == .leftMouseDown && !event.modifierFlags.contains(.control)
+        guard isPrimary || allowSecondaryAnchorToggle else { return false }
+        anchorClickAt = ProcessInfo.processInfo.systemUptime
+        return true
+    }
+
+    private func triggerDismiss() {
+        guard active else { return }
+        stop()
+        onDismiss()
+    }
+}
+
+/// Consistent, clearly visible close (`×`) button for every menu-bar board and popover header.
+struct BoardCloseButton: View {
+    let label: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(hovering ? .primary : .secondary)
+                .frame(width: 22, height: 22)
+                .background(Circle().fill(Color.primary.opacity(hovering ? 0.12 : 0.06)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help("Close (Esc)")
+        .accessibilityLabel(label)
+        .accessibilityIdentifier("board-close")
     }
 }
 
@@ -173,8 +388,7 @@ struct AccountsBoard: View {
                     Spacer()
                     Button { store.reload(force: true) } label: { Image(systemName: "arrow.clockwise").font(.system(size: 12)) }
                         .buttonStyle(.borderless).help("Refresh usage (⌘R)").accessibilityLabel("Refresh usage")
-                    Button(action: close) { Image(systemName: "xmark").font(.system(size: 12)) }
-                        .buttonStyle(.borderless).help("Close").accessibilityLabel("Close AI Accounts")
+                    BoardCloseButton(label: "Close AI Accounts", action: close)
                 }
                 .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 4)
             }
@@ -201,6 +415,7 @@ struct AccountsBoard: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color(nsColor: .windowBackgroundColor))
+        .onExitCommand { if !embedded { close() } }
     }
 }
 
@@ -268,7 +483,7 @@ private struct SettingsBlock: View {
                 .pickerStyle(.segmented).labelsHidden().controlSize(.small)
                 .help("Auto asks every 2 minutes while you are using AI, backs off towards an hour when nothing changes, and asks every minute when the 5-hour session is nearly full. ⌘R starts it again from 2 minutes. The menu-bar readings follow the same choice.")
             }
-            ForEach(AIProvider.allCases) { provider in
+            ForEach(AIProvider.switchable) { provider in
                 HStack(spacing: 8) {
                     ProviderMark(provider: provider, size: 13)
                     Text(provider.title).font(.system(size: 12, weight: .medium)).frame(width: 46, alignment: .leading)
@@ -298,7 +513,7 @@ private struct SettingsBlock: View {
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
     }
 
-    private func settingToggle(_ title: String, isOn: Bool, set: @escaping (Bool) -> Void) -> some View {
+    private func settingToggle(_ title: String, isOn: Bool, set: @escaping @MainActor (Bool) -> Void) -> some View {
         HStack(spacing: 8) {
             Text(title).font(.system(size: 12))
             Spacer()
@@ -326,7 +541,7 @@ private struct ProviderSection: View {
                 Text(SwitchingError.codexKeyringMode.localizedDescription)
                     .font(.system(size: 12)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
-            if overview.live[provider] != nil && !overview.isLiveLoginSaved(provider) {
+            if provider.supportsAccountSwitching && overview.live[provider] != nil && !overview.isLiveLoginSaved(provider) {
                 HStack(spacing: 8) {
                     Text(overview.liveEmail(provider).map { "\($0) isn't saved yet." } ?? "This login doesn't name its account yet.")
                         .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
@@ -338,7 +553,8 @@ private struct ProviderSection: View {
                 }
             }
             if rows.isEmpty {
-                Text("No \(provider.title) accounts saved yet.").font(.system(size: 12)).foregroundStyle(.secondary)
+                Text(provider == .antigravity ? "Antigravity CLI (agy) not found." : "No \(provider.title) accounts saved yet.")
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
             }
             ForEach(rows) { row in
                 AccountRowView(store: store, row: row, editing: editing, confirmingRemoval: $confirmingRemoval)
@@ -367,17 +583,17 @@ private struct AccountRowView: View {
                 Image(systemName: row.isLive ? "checkmark.circle.fill" : "circle").font(.system(size: 12))
                     .foregroundStyle(row.isLive ? Color.green : Color.secondary)
                     .help(row.isLive ? "\(row.provider.title) is signed in to this account" : "Saved account")
-                Text(row.email).font(.system(size: 13, weight: row.isLive ? .semibold : .regular))
+                Text(displayTitle(state)).font(.system(size: 13, weight: row.isLive ? .semibold : .regular))
                     .lineLimit(1).truncationMode(.middle)
                 Text(planText(state)).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).layoutPriority(-1)
                 Spacer(minLength: 6)
-                if editing && row.isSaved && confirmingRemoval != row.id {
+                if row.provider.supportsAccountSwitching && editing && row.isSaved && confirmingRemoval != row.id {
                     Button("Remove…") { confirmingRemoval = row.id }
                         .buttonStyle(.borderless).font(.system(size: 11))
                         .disabled(row.isLive || busy)
                         .help(row.isLive ? "Switch to another account before removing this one" : "Delete this saved login from MenuSprite and Claude Switcher")
                 }
-                if !row.isLive {
+                if row.provider.supportsAccountSwitching && !row.isLive {
                     Button("Switch") { store.switchAccount(row.provider, to: row.email) }
                         .controlSize(.small)
                         .disabled(busy || !row.hasCredential)
@@ -427,8 +643,14 @@ private struct AccountRowView: View {
         .overlay(RoundedRectangle(cornerRadius: 9).stroke(.separator.opacity(0.4)))
     }
 
+    private func displayTitle(_ state: AccountsStore.UsageState?) -> String {
+        if case .loaded(let snapshot)? = state, let email = snapshot.accountEmail, !email.isEmpty { return email }
+        return row.email
+    }
+
     private func planText(_ state: AccountsStore.UsageState?) -> String {
         if case .loaded(let snapshot)? = state, let plan = snapshot.plan { return plan }
+        if !row.provider.supportsAccountSwitching { return "" }
         if !row.isSaved { return "not saved" }
         return row.plan.isEmpty ? "" : row.plan.capitalized
     }
@@ -532,9 +754,25 @@ struct ProviderMark: View {
             Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
                 .frame(width: size, height: size).accessibilityLabel(provider.title)
         } else {
-            Image(systemName: provider == .claude ? "asterisk" : "chevron.left.forwardslash.chevron.right")
+            Image(systemName: fallbackSymbol)
                 .font(.system(size: size * 0.75, weight: .bold)).frame(width: size, height: size)
-                .foregroundStyle(provider == .claude ? Color(red: 0.85, green: 0.47, blue: 0.34) : Color(red: 0.45, green: 0.5, blue: 1.0))
+                .foregroundStyle(fallbackTint)
+        }
+    }
+
+    private var fallbackSymbol: String {
+        switch provider {
+        case .claude: "asterisk"
+        case .codex: "chevron.left.forwardslash.chevron.right"
+        case .antigravity: "sparkles"
+        }
+    }
+
+    private var fallbackTint: Color {
+        switch provider {
+        case .claude: Color(red: 0.85, green: 0.47, blue: 0.34)
+        case .codex: Color(red: 0.45, green: 0.5, blue: 1.0)
+        case .antigravity: Color(red: 0.26, green: 0.52, blue: 0.96)
         }
     }
 
@@ -544,7 +782,12 @@ struct ProviderMark: View {
 
     @MainActor static func image(_ provider: AIProvider) -> NSImage? {
         if let cached = cache[provider] { return cached }
-        let file = provider == .claude ? ("claude", "svg") : ("codex", "png")
+        let file: (String, String)
+        switch provider {
+        case .claude: file = ("claude", "svg")
+        case .codex: file = ("codex", "png")
+        case .antigravity: file = ("antigravity", "svg")
+        }
         let url = directory.map { $0.appendingPathComponent("\(file.0).\(file.1)") }
             ?? Bundle.main.url(forResource: file.0, withExtension: file.1, subdirectory: "ProviderMarks")
         let image = url.flatMap(NSImage.init(contentsOf:))

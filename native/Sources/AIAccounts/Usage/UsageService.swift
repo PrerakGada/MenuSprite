@@ -38,7 +38,8 @@ public enum UsageRefreshInterval {
 /// board keeps its last figures until the CLI renews it. Only switcher-saved copies of accounts the CLI
 /// is not using are rotated, and only into their own saved copy.
 public actor UsageService: UsageFetching {
-    public static let shared = UsageService(refreshInterval: { UsageRefreshInterval.current }, verifiesLiveIdentity: true)
+    public static let shared = UsageService(refreshInterval: { UsageRefreshInterval.current }, verifiesLiveIdentity: true,
+                                            readsPlanName: true)
 
     /// OpenUsage's cadence, the default when no interval has been chosen.
     public static let freshness: TimeInterval = UsageRefreshInterval.standard
@@ -49,6 +50,9 @@ public actor UsageService: UsageFetching {
     static let connectionRetry: TimeInterval = 60
     /// How long the token-to-account match for the live login is reused before the saved copies are read again.
     static let liveOwnerLifetime: TimeInterval = 60
+    /// How long a plan name from the profile endpoint is reused: plans change rarely, so this is one
+    /// extra request per account every six hours, not one per usage fetch.
+    static let planNameLifetime: TimeInterval = 6 * 3600
 
     enum Source: Hashable, Sendable {
         case live
@@ -97,11 +101,16 @@ public actor UsageService: UsageFetching {
     private let paths: AIAccountPaths
     private let keychain: any KeychainStoring
     private let http: any HTTPTransport
+    private let antigravity: any AntigravityUsageRunning
     private let now: @Sendable () -> Date
     private let refreshInterval: @Sendable () -> TimeInterval
     /// Ask Anthropic which account the live Claude login is when no saved copy matches it. Off in tests
     /// and sandboxed runs, where the state file is trusted.
     private let verifiesLiveIdentity: Bool
+    /// Ask the profile endpoint for the plan's name (`ClaudeProfileAPI.planName`). Off in tests, whose
+    /// transports count requests.
+    private let readsPlanName: Bool
+    private var claudePlanNames: [String: (name: String?, at: Date)] = [:]
     private let verifiedLogins: VerifiedClaudeLogins
     private var entries: [Key: Entry] = [:]
     private var cooldowns: [CooldownKey: Date] = [:]
@@ -111,14 +120,19 @@ public actor UsageService: UsageFetching {
     private var claudeStateStamp: (modified: Date, size: Int, email: String?)?
 
     public init(paths: AIAccountPaths = .standard, keychain: any KeychainStoring = SystemKeychain(),
-                http: any HTTPTransport = URLSessionTransport(), now: @escaping @Sendable () -> Date = Date.init,
+                http: any HTTPTransport = URLSessionTransport(),
+                antigravity: any AntigravityUsageRunning = AntigravityUsageCLI(),
+                now: @escaping @Sendable () -> Date = Date.init,
                 refreshInterval: @escaping @Sendable () -> TimeInterval = { UsageService.freshness },
-                verifiesLiveIdentity: Bool = false, verifiedLogins: VerifiedClaudeLogins = .shared) {
+                verifiesLiveIdentity: Bool = false, readsPlanName: Bool = false,
+                verifiedLogins: VerifiedClaudeLogins = .shared) {
         self.verifiesLiveIdentity = verifiesLiveIdentity
+        self.readsPlanName = readsPlanName
         self.verifiedLogins = verifiedLogins
         self.paths = paths
         self.keychain = keychain
         self.http = http
+        self.antigravity = antigravity
         self.now = now
         self.refreshInterval = refreshInterval
     }
@@ -157,6 +171,30 @@ public actor UsageService: UsageFetching {
         switch key.provider {
         case .claude: return await loadClaude(key, force: force, reloadsRemaining: reloadsRemaining)
         case .codex: return await loadCodex(key, force: force, reloadsRemaining: reloadsRemaining)
+        case .antigravity: return await loadAntigravity(key, force: force)
+        }
+    }
+
+    private func loadAntigravity(_ key: Key, force: Bool) async -> Result<UsageSnapshot, UsageError> {
+        guard key.source.isLive else { return .failure(.notLoggedIn) }
+        guard antigravity.isInstalled() else { return .failure(.notLoggedIn) }
+        let fingerprint = "antigravity-live"
+        let identity = "antigravity"
+        if let cached = cachedResult(key, fingerprint: fingerprint, force: force) { return cached }
+        if let blocked = cooldownResult(key, identity: identity) { return blocked }
+        do {
+            let snapshot = try await antigravity.fetchUsage(now: now())
+            return remember(key, fingerprint: fingerprint, identity: identity, result: .success(snapshot))
+        } catch UsageError.rateLimited(let seconds) {
+            let cooldown = seconds.map { TimeInterval($0) } ?? Self.rateLimitCooldown
+            cooldowns[CooldownKey(provider: .antigravity, identity: identity)] = now().addingTimeInterval(cooldown)
+            let result = lastGood(key, identity: identity, notice: Self.rateLimitNotice(seconds))
+                ?? .failure(.rateLimited(retryAfterSeconds: seconds))
+            store(key, fingerprint: fingerprint, identity: identity, result: result, validFor: max(1, cooldown),
+                  followsRefreshInterval: false, lastGood: previousGood(key, identity: identity))
+            return result
+        } catch {
+            return failed(key, fingerprint: fingerprint, identity: identity, error: error as? UsageError ?? .invalidResponse)
         }
     }
 
@@ -198,7 +236,8 @@ public actor UsageService: UsageFetching {
                 return rateLimited(key, fingerprint: storedFingerprint, identity: identity, response: response)
             }
             guard response.isSuccess else { throw UsageError.requestFailed(status: response.statusCode) }
-            let snapshot = try ClaudeUsageAPI.snapshot(from: response, credential: working, email: email, now: now())
+            var snapshot = try ClaudeUsageAPI.snapshot(from: response, credential: working, email: email, now: now())
+            if let plan = await claudePlanName(identity: identity, accessToken: working.accessToken) { snapshot = snapshot.withPlan(plan) }
             return remember(key, fingerprint: storedFingerprint, identity: identity, result: .success(snapshot))
         } catch UsageError.credentialsChanged where reloadsRemaining > 0 {
             return await loadClaude(key, force: true, reloadsRemaining: reloadsRemaining - 1)
@@ -297,6 +336,8 @@ public actor UsageService: UsageFetching {
                 let credential = try await usableCodex(source)
                 outcome = CodexUsageAPI.consumeOutcome(try await send(CodexUsageAPI.consumeResetRequest(
                     accessToken: credential.accessToken, accountID: credential.accountID, redeemID: UUID().uuidString.lowercased())))
+            case .antigravity:
+                return ResetUseOutcome(didReset: false, message: "Antigravity does not offer on-demand resets.")
             }
         } catch let error as UsageError {
             return ResetUseOutcome(didReset: false, message: (error.errorDescription ?? "The reset request failed.") + " Nothing was used.")
@@ -400,6 +441,8 @@ public actor UsageService: UsageFetching {
                     let account = try keychain.accountName(service: service) ?? email
                     try keychain.writePassword(service: service, account: account, value: rawJSON)
                 }
+            case .antigravity:
+                return .failed
             }
             return .written
         } catch {
@@ -413,6 +456,7 @@ public actor UsageService: UsageFetching {
         switch provider {
         case .claude: (try? Self.readClaude(source, paths: paths, keychain: keychain))?.tokenFingerprint != fingerprint
         case .codex: (try? Self.readCodex(source, paths: paths, keychain: keychain))?.tokenFingerprint != fingerprint
+        case .antigravity: false
         }
     }
 
@@ -453,6 +497,7 @@ public actor UsageService: UsageFetching {
         switch provider {
         case .claude: return await claudeLiveEmail(for: (try? Self.readClaude(.live, paths: paths, keychain: keychain)) ?? nil)
         case .codex: return (try? Self.readCodex(.live, paths: paths, keychain: keychain))?.email
+        case .antigravity: return nil
         }
     }
 
@@ -493,6 +538,22 @@ public actor UsageService: UsageFetching {
         return email
     }
 
+    /// The plan's display name for this account, asked at most every six hours; best effort, so a
+    /// failed lookup keeps the last name (or the login's own fields) and never fails the refresh.
+    private func claudePlanName(identity: String, accessToken: String) async -> String? {
+        guard readsPlanName else { return nil }
+        if let cached = claudePlanNames[identity], now().timeIntervalSince(cached.at) < Self.planNameLifetime { return cached.name }
+        let previous = claudePlanNames[identity]?.name
+        guard let response = try? await http.send(ClaudeProfileAPI.request(accessToken: accessToken)), response.isSuccess else {
+            // Try again in ten minutes rather than on every fetch.
+            claudePlanNames[identity] = (previous, now().addingTimeInterval(600 - Self.planNameLifetime))
+            return previous
+        }
+        let name = ClaudeProfileAPI.planName(response) ?? previous
+        claudePlanNames[identity] = (name, now())
+        return name
+    }
+
     // MARK: - Cache
 
     private func cachedResult(_ key: Key, fingerprint: String, force: Bool) -> Result<UsageSnapshot, UsageError>? {
@@ -513,6 +574,13 @@ public actor UsageService: UsageFetching {
     /// When the earliest cached figure goes stale, so the open board can ask again at that moment.
     public func nextRefreshDate() async -> Date? {
         entries.values.map { $0.attemptedAt.addingTimeInterval(lifetime(of: $0)) }.min()
+    }
+
+    /// When the live login's figures for these providers go stale, so the menu bar asks at that
+    /// moment instead of on a clock of its own (which could add up to half a minute).
+    public func nextLiveRefreshDate(_ providers: [AIProvider]) async -> Date? {
+        entries.filter { $0.key.source.isLive && providers.contains($0.key.provider) }
+            .values.map { $0.attemptedAt.addingTimeInterval(lifetime(of: $0)) }.min()
     }
 
     /// ⌘R: Auto starts its ladder again from the shortest wait.

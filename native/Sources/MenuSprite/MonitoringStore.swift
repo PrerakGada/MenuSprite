@@ -63,6 +63,8 @@ final class MonitoringStore: ObservableObject {
     /// Claude Code re-reads its keychain login on a 30-second cache, so checking the live login more
     /// often cannot notice a switch any sooner.
     static let aiCheckInterval: Double = 30
+    /// The shortest wait between menu-bar usage passes, whatever the cache says.
+    static let aiMinimumWait: Double = 5
     /// Refresh also runs on window activation; the usage endpoints rate-limit repeated fetches.
     static let aiForceFloor: TimeInterval = 60
 
@@ -527,13 +529,19 @@ final class MonitoringStore: ObservableObject {
                 // reading is actually on screen.
                 var spending: [AIProvider: SpendSummary] = [:]
                 if let source = self.spend, SpendPreference.isEnabled, ids.contains(where: { $0.contains(".spend") }) {
-                    for provider in providers {
+                    for provider in providers where provider.supportsSpendEstimates {
                         if let summary = await source.summary(provider, force: force) { spending[provider] = summary }
                     }
                 }
                 guard !Task.isCancelled, currentGeneration == self.generation else { return }
                 self.applyAIResults(results, spend: spending, historyIDs: ids)
-                do { try await Task.sleep(for: .milliseconds(Int(period * 1000))) } catch { return }
+                // Wake when the cached figures go stale, not a fixed period later: fetched every minute
+                // and checked every 30 s on separate clocks, a new figure took up to 90 s to show (27 Nov).
+                var wait = period
+                if let due = await usage.nextLiveRefreshDate(providers) {
+                    wait = min(period, max(Self.aiMinimumWait, due.timeIntervalSinceNow + 0.5))
+                }
+                do { try await Task.sleep(for: .milliseconds(Int(wait * 1000))) } catch { return }
             }
         }
     }

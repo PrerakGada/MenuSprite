@@ -143,6 +143,13 @@ public enum IslandSettingsHints {
         guard settings.enabled, !trusted, let displayIsNotched else { return false }
         return !displayIsNotched && !settings.coversMenus && settings.opening != .hidden
     }
+
+    /// On a display without a camera notch, turning off "Show over the menus" hides resting wings and
+    /// bare resting cutouts (because real menu-bar measurement is not built).
+    public static func nonNotchedCoversMenusOff(_ settings: IslandSettings, displayIsNotched: Bool?) -> Bool {
+        guard settings.enabled, let displayIsNotched else { return false }
+        return !displayIsNotched && !settings.coversMenus && settings.opening != .hidden
+    }
 }
 
 public enum IslandSectionOrder {

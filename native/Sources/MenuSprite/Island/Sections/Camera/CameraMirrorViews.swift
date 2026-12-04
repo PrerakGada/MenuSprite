@@ -226,5 +226,8 @@ struct CameraMirrorOptions: View {
             }
         }
         .onAppear { service.refreshAccess() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            service.refreshAccess()
+        }
     }
 }

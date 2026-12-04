@@ -255,7 +255,16 @@ private struct CommandBarView: View {
                         Image(systemName: "xmark.circle.fill").font(.system(size: 13)).foregroundStyle(.white.opacity(0.45))
                     }
                     .buttonStyle(.plain)
+                    .help("Clear search")
                     .accessibilityLabel("Clear")
+                } else {
+                    Button(action: model.close) {
+                        Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.45))
+                            .frame(width: 22, height: 22)
+                    }
+                    .buttonStyle(IslandButtonStyle(cornerRadius: 6))
+                    .help("Close")
+                    .accessibilityLabel("Close")
                 }
             }
             .padding(.horizontal, 16)

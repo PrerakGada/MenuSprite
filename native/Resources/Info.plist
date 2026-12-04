@@ -15,9 +15,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.6.2</string>
+	<string>0.6.3</string>
 	<key>CFBundleVersion</key>
-	<string>23</string>
+	<string>24</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
 	<key>LSUIElement</key>
@@ -54,5 +54,21 @@
 	<string>You chose Request Access for Reminders in MenuSprite. This foundation asks for consent only and does not read or change reminders.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>You chose Request Access for Speech Recognition in MenuSprite. This foundation asks for consent only and does not transcribe or send audio.</string>
+	<key>SUAllowsAutomaticUpdates</key>
+	<true/>
+	<key>SUAutomaticallyUpdate</key>
+	<true/>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUEnableSystemProfiling</key>
+	<false/>
+	<key>SUFeedURL</key>
+	<string>https://raw.githubusercontent.com/PrerakGada/menusprite-releases/main/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>0akpAW3kZXjhs1Or6ZMJbzQmrM52ZQdKCuiOfCg1TKM=</string>
+	<key>SUScheduledCheckInterval</key>
+	<integer>3600</integer>
+	<key>SUVerifyUpdateBeforeExtraction</key>
+	<true/>
 </dict>
 </plist>

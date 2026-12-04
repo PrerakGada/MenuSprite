@@ -41,8 +41,11 @@ final class SpriteMenuBar {
     func contextMenuForValidation(_ id: UUID) -> NSMenu? { items[id]?.buildContextMenu() }
     func energyBoardForValidation(_ id: UUID) -> EnergyBoardController? { items[id]?.energyController }
     func closePresentedBoard() -> Bool {
-        for item in items.values where item.hasVisibleMemoryPanel { item.closeBoard(); return true }
+        for item in items.values where item.hasVisibleBoard { item.closeBoard(); return true }
         return false
+    }
+    func closeOtherBoards(except id: UUID) {
+        for (otherID, item) in items where otherID != id && item.hasVisibleBoard { item.closeBoard() }
     }
     func closeBoardsForValidation() { for item in items.values { item.closeBoard() } }
     func update() {
@@ -68,6 +71,7 @@ final class SpriteMenuBar {
             for config in visible.reversed() {
                 items[config.id] = SpriteMenuItem(config: config, strip: placement.showsLeft(config.id) ? strip : nil,
                                                   store: store, power: power, showPower: showPower, openEditor: openEditor,
+                                                  willOpenBoard: { [weak self] id in self?.closeOtherBoards(except: id) },
                                                   openAccounts: { [weak self] anchor, window in self?.openAccounts?(anchor, window) })
             }
             strip?.arrange(left.compactMap { id in items[id].map { (id, $0.button) } })
@@ -95,13 +99,11 @@ private final class SpriteMenuItem: NSObject, NSPopoverDelegate, NSWindowDelegat
     private unowned let power: PowerStore
     private let showPower: () -> Void
     private let openEditor: (SpriteConfiguration) -> Void
+    private let willOpenBoard: (UUID) -> Void
     private let openAccounts: (NSRect?, NSWindow?) -> Void
     private var popover: NSPopover?
-    /// Set while MenuSprite itself closes the board, so `popoverShouldClose` lets it go even mid-screenshot.
-    private var closingBoard = false
     private var memoryPanel: MemoryPanel?
-    private var panelEventMonitors: [Any] = []
-    private var panelObservers: [(NotificationCenter, NSObjectProtocol)] = []
+    private var dismissal: BoardDismissal?
     private(set) var memoryStore: MemoryBoardStore?
     private(set) var energyController: EnergyBoardController?
     private var renderedSignature = ""
@@ -118,9 +120,10 @@ private final class SpriteMenuItem: NSObject, NSPopoverDelegate, NSWindowDelegat
     private var lastRenderTime = 0.0
 
     init(config: SpriteConfiguration, strip: LeftStrip?, store: MonitoringStore, power: PowerStore, showPower: @escaping () -> Void,
-         openEditor: @escaping (SpriteConfiguration) -> Void, openAccounts: @escaping (NSRect?, NSWindow?) -> Void) {
+         openEditor: @escaping (SpriteConfiguration) -> Void, willOpenBoard: @escaping (UUID) -> Void,
+         openAccounts: @escaping (NSRect?, NSWindow?) -> Void) {
         self.config = config; self.store = store; self.power = power; self.showPower = showPower; self.openEditor = openEditor
-        self.openAccounts = openAccounts
+        self.willOpenBoard = willOpenBoard; self.openAccounts = openAccounts
         if let strip {
             item = nil; button = strip.makeButton()
         } else {
@@ -239,16 +242,17 @@ private final class SpriteMenuItem: NSObject, NSPopoverDelegate, NSWindowDelegat
         button.setAccessibilityLabel("\(config.name): \(output.accessibilityText)")
     }
     var hasVisibleMemoryPanel: Bool { memoryPanel?.isVisible == true }
+    var hasVisibleBoard: Bool { memoryPanel?.isVisible == true || popover?.isShown == true }
     var boardView: NSView? {
         if memoryPanel?.isVisible == true { return memoryPanel?.contentViewController?.view }
         return popover?.isShown == true ? popover?.contentViewController?.view : nil
     }
     func closeBoard() {
+        removeDismissal()
         energyController?.stop()
         memoryStore?.stop()
         store.closeBoard(config.id)
-        closingBoard = true; defer { closingBoard = false }
-        popover?.performClose(nil)
+        popover?.close()
         memoryPanel?.close()
     }
     @objc private func clicked() {
@@ -280,13 +284,15 @@ private final class SpriteMenuItem: NSObject, NSPopoverDelegate, NSWindowDelegat
     }
     @objc func showBoard() {
         if popover?.isShown == true || memoryPanel?.isVisible == true { closeBoard(); return }
+        willOpenBoard(config.id)
         let configure: () -> Void = { [weak self] in
             guard let self else { return }
             self.closeBoard()
             self.openEditor(self.config)
         }
+        let close: () -> Void = { [weak self] in self?.closeBoard() }
         if config.design?.board != nil {
-            showCustomBoard(button: button, configure: configure)
+            showPopover(CustomBoardPanel(store: store, power: power, id: config.id, configure: configure, close: close))
             return
         }
         if config.opensAccountsBoard {
@@ -299,56 +305,39 @@ private final class SpriteMenuItem: NSObject, NSPopoverDelegate, NSWindowDelegat
             return
         }
         if config.opensFanBoard {
-            let board = NSPopover()
-            board.behavior = .transient
-            board.delegate = self
-            let host = NSHostingController(rootView: FanBoard(store: store, power: power, id: config.id, configure: configure))
-            host.sizingOptions = [.preferredContentSize]
-            board.contentViewController = host
-            popover = board
-            store.openBoard(config.id)
-            board.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            if item == nil { installDismissal() }
+            showPopover(FanBoard(store: store, power: power, id: config.id, configure: configure, close: close))
             return
         }
         if let kind = config.connectivityBoard {
-            let board = NSPopover()
-            board.behavior = .transient
-            board.delegate = self
             let content = kind == .wifi
-                ? AnyView(WiFiBoard(store: store, id: config.id, configure: configure))
-                : AnyView(BluetoothBoard(store: store, id: config.id, configure: configure))
-            let host = NSHostingController(rootView: content)
-            host.sizingOptions = [.preferredContentSize]
-            board.contentViewController = host
-            popover = board
-            store.openBoard(config.id)
-            board.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            if item == nil { installDismissal() }
+                ? AnyView(WiFiBoard(store: store, id: config.id, configure: configure, close: close))
+                : AnyView(BluetoothBoard(store: store, id: config.id, configure: configure, close: close))
+            showPopover(content)
             return
         }
-        let board = NSPopover()
-        board.behavior = .transient
-        board.delegate = self
-        board.contentSize = NSSize(width: 370, height: min(660, 145 + 102 * config.metricIDs.count))
-        board.contentViewController = NSHostingController(rootView: SpriteBoard(store: store, id: config.id, configure: configure))
-        popover = board
-        store.openBoard(config.id)
-        board.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        if item == nil { installDismissal() }
+        let size = NSSize(width: 370, height: min(660, 145 + 102 * config.metricIDs.count))
+        showPopover(SpriteBoard(store: store, id: config.id, configure: configure, close: close), fixedSize: size)
     }
-    /// The sprite's own board, designed in the studio, in a popover that fits its content.
-    private func showCustomBoard(button: NSButton, configure: @escaping () -> Void) {
+    /// Presents a board in an `.applicationDefined` popover driven by `BoardDismissal` on both
+    /// right-side status items and the left strip, avoiding AppKit's inactive-app `.transient` bugs
+    /// (failing to close on outside click, or closing on mouseDown and reopening on mouseUp).
+    private func showPopover<Content: View>(_ rootView: Content, fixedSize: NSSize? = nil) {
+        guard button.window != nil else { return }
         let board = NSPopover()
-        board.behavior = .transient
+        board.behavior = .applicationDefined
         board.delegate = self
-        let host = NSHostingController(rootView: CustomBoardPanel(store: store, power: power, id: config.id, configure: configure))
-        host.sizingOptions = [.preferredContentSize]
+        let host = NSHostingController(rootView: rootView)
+        if let fixedSize {
+            board.contentSize = fixedSize
+        } else {
+            host.sizingOptions = [.preferredContentSize]
+        }
         board.contentViewController = host
         popover = board
         store.openBoard(config.id)
         board.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        if item == nil { installDismissal() }
+        board.contentViewController?.view.window?.makeKey()
+        installDismissal()
     }
     private func showMemoryPanel(button: NSButton, configure: @escaping () -> Void) {
         let buttonWindow = button.window
@@ -394,48 +383,26 @@ private final class SpriteMenuItem: NSObject, NSPopoverDelegate, NSWindowDelegat
     /// On the strip that is the button alone; the strip's other sprites count as outside.
     private var pointerIsOverAnchor: Bool {
         guard item == nil else { return PanelAnchor.pointerIsOver(button.window) }
-        guard let window = button.window, window.isVisible else { return false }
+        guard let window = button.window, window.isVisible, !window.ignoresMouseEvents, window.alphaValue > 0.01 else { return false }
         return window.convertToScreen(button.convert(button.bounds, to: nil)).insetBy(dx: -2, dy: -2).contains(NSEvent.mouseLocation)
     }
-    /// The open board's window: a process panel, or a popover opened from the strip.
+    /// The open board's window: a process panel, or a popover.
     private var boardWindow: NSWindow? { memoryPanel ?? popover?.contentViewController?.view.window }
-    /// Closes the board on a click elsewhere or when another app comes forward. A popover from a status
-    /// item gets this from macOS; a panel, or a popover from the strip, does not.
+    /// Closes the board on outside clicks, Escape, key/active loss, app switches, sleep and Space changes.
     private func installDismissal() {
         removeDismissal()
-        if let global = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown], handler: { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, !PanelInteraction.holdsBoards, !self.pointerIsOverAnchor else { return }
-                self.closeBoard()
-            }
-        }) { panelEventMonitors.append(global) }
-        if let local = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown], handler: { [weak self] event in
-            MainActor.assumeIsolated {
-                guard !PanelInteraction.holdsBoards else { return }
-                if let self, event.window !== self.boardWindow, self.item == nil || event.window !== self.button.window,
-                   !self.pointerIsOverAnchor { self.closeBoard() }
-            }
-            return event
-        }) { panelEventMonitors.append(local) }
-        let workspace = NSWorkspace.shared.notificationCenter
-        for name in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.activeSpaceDidChangeNotification] {
-            let observer = workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
-                let activatedPID = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
-                MainActor.assumeIsolated {
-                    guard !PanelInteraction.holdsBoards else { return }
-                    if let activatedPID {
-                        if activatedPID == ProcessInfo.processInfo.processIdentifier { return }
-                        if NSWorkspace.shared.frontmostApplication?.processIdentifier != activatedPID { return }
-                    }
-                    self?.closeBoard()
-                }
-            }
-            panelObservers.append((workspace, observer))
-        }
+        let watcher = BoardDismissal(
+            window: { [weak self] in self?.boardWindow },
+            pointerIsOverAnchor: { [weak self] in self?.pointerIsOverAnchor ?? false },
+            allowSecondaryAnchorToggle: false,
+            onDismiss: { [weak self] in self?.closeBoard() }
+        )
+        watcher.start()
+        dismissal = watcher
     }
     private func removeDismissal() {
-        for monitor in panelEventMonitors { NSEvent.removeMonitor(monitor) }; panelEventMonitors = []
-        for (center, observer) in panelObservers { center.removeObserver(observer) }; panelObservers = []
+        dismissal?.stop()
+        dismissal = nil
     }
     func windowWillClose(_ notification: Notification) {
         guard notification.object as? NSWindow === memoryPanel else { return }
@@ -448,11 +415,6 @@ private final class SpriteMenuItem: NSObject, NSPopoverDelegate, NSWindowDelegat
         guard notification.object as? NSPopover === popover else { return }
         memoryStore?.stop()
         store.closeBoard(config.id)
-    }
-    /// macOS closes a transient popover on the click that starts a screenshot; keep it for the picture.
-    /// A close MenuSprite asks for itself (the sprite clicked again, Esc) always goes through.
-    func popoverShouldClose(_ popover: NSPopover) -> Bool {
-        closingBoard || !ScreenshotInProgress.isInProgress
     }
     func popoverDidClose(_ notification: Notification) {
         guard notification.object as? NSPopover === popover else { return }
@@ -468,6 +430,7 @@ private final class SpriteMenuItem: NSObject, NSPopoverDelegate, NSWindowDelegat
         memoryStore?.stop(); memoryStore = nil
         popover?.contentViewController = nil; popover?.delegate = nil; popover = nil
         removeDismissal()
+        if let powerStateObserver { NotificationCenter.default.removeObserver(powerStateObserver); self.powerStateObserver = nil }
         button.target = nil
         if let item { NSStatusBar.system.removeStatusItem(item) } else { button.removeFromSuperview() }
     }
@@ -477,14 +440,16 @@ private struct SpriteBoard: View {
     @ObservedObject var store: MonitoringStore
     let id: UUID
     let configure: () -> Void
+    let close: () -> Void
     private var config: SpriteConfiguration? { store.sprites.first { $0.id == id } }
     var body: some View {
         if let config {
             VStack(alignment: .leading, spacing: 12) {
-                HStack {
+                HStack(spacing: 8) {
                     Label(config.name, systemImage: config.symbol).font(.headline)
                     Spacer()
                     Button("Configure…", action: configure).controlSize(.small)
+                    BoardCloseButton(label: "Close \(config.name)", action: close)
                 }
                 if !config.enabled {
                     Text("This sprite is paused.").foregroundStyle(.secondary)
@@ -519,6 +484,7 @@ private struct SpriteBoard: View {
                     }
                 }
             }.padding(17).frame(width: 370)
+            .onExitCommand(perform: close)
         }
     }
 }
@@ -560,6 +526,7 @@ private struct CustomBoardPanel: View {
     let power: PowerStore
     let id: UUID
     let configure: () -> Void
+    let close: () -> Void
     @State private var height: CGFloat = 200
 
     var body: some View {
@@ -567,11 +534,13 @@ private struct CustomBoardPanel: View {
             let width = config.design?.board?.width ?? 360
             let limit = (NSScreen.main?.visibleFrame.height ?? 900) - 80
             ScrollView {
-                BoardView(config: config, environment: BoardEnvironment(monitoring: store, power: power), configure: configure)
+                BoardView(config: config, environment: BoardEnvironment(monitoring: store, power: power),
+                          configure: configure, close: close)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
             }
             .scrollDisabled(height <= limit)
             .frame(width: width, height: min(max(height, 60), limit))
+            .onExitCommand(perform: close)
         }
     }
 }

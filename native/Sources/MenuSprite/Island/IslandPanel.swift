@@ -11,6 +11,7 @@ final class IslandPanel: NSPanel {
     var allowsKey = false
     var scrollHandler: ((NSEvent) -> Bool)?
     var keyHandler: ((NSEvent) -> Bool)?
+    var cancelHandler: (() -> Void)?
 
     init() {
         super.init(contentRect: NSRect(x: 0, y: 0, width: 10, height: 10), styleMask: [.borderless, .nonactivatingPanel],
@@ -45,6 +46,14 @@ final class IslandPanel: NSPanel {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if keyHandler?(event) == true { return true }
         return super.performKeyEquivalent(with: event)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        if let cancelHandler {
+            cancelHandler()
+        } else {
+            super.cancelOperation(sender)
+        }
     }
 
     /// Tiling window managers list non-activating panels described as dialogs; an unknown subrole keeps

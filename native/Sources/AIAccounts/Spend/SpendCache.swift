@@ -114,7 +114,7 @@ enum SpendScanStateStore {
               let providerCount = reader.u8() else { return SpendScanState() }
         var state = SpendScanState()
         for _ in 0..<providerCount {
-            guard let tag = reader.u8(), let provider = AIProvider.allCases.first(where: { $0 == (tag == 0 ? .claude : .codex) }),
+            guard let tag = reader.u8(), let provider = AIProvider.spendTracked.first(where: { $0 == (tag == 0 ? .claude : .codex) }),
                   let decoded = decodeProvider(&reader) else { return SpendScanState() }
             state[provider] = decoded
         }
@@ -125,8 +125,8 @@ enum SpendScanStateStore {
         var writer = BinaryWriter()
         writer.bytes(magic)
         writer.u32(SpendScanState.parserVersion)
-        writer.u8(UInt8(AIProvider.allCases.count))
-        for provider in AIProvider.allCases {
+        writer.u8(UInt8(AIProvider.spendTracked.count))
+        for provider in AIProvider.spendTracked {
             writer.u8(provider == .claude ? 0 : 1)
             encodeProvider(state[provider], into: &writer)
         }

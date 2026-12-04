@@ -205,6 +205,33 @@ let external = IslandDisplayMetrics.make(frame: CGRect(x: 1512, y: -130, width: 
     #expect(IslandFloatingButton.clean(String(repeating: "x", count: 60)).count == 40)
 }
 
+@Test func floatingLayoutShiftMovesOneStepWithinThreeButtons() {
+    let first = IslandFloatingButton(action: .explore, side: .left)
+    let second = IslandFloatingButton(action: .section(.timer), side: .left)
+    let third = IslandFloatingButton(action: .pin, side: .left)
+    var layout = IslandFloatingLayout(buttons: [first, second, third])
+
+    // Moving the first button down by +1 must land in the middle slot, not jump to the end.
+    layout.shift(first.id, by: 1)
+    #expect(layout.buttons(on: .left).map(\.id) == [second.id, first.id, third.id])
+
+    // Moving it down again lands at the end.
+    layout.shift(first.id, by: 1)
+    #expect(layout.buttons(on: .left).map(\.id) == [second.id, third.id, first.id])
+
+    // Shifting past either end is a no-op.
+    layout.shift(first.id, by: 1)
+    #expect(layout.buttons(on: .left).map(\.id) == [second.id, third.id, first.id])
+
+    // Moving back up steps one slot at a time.
+    layout.shift(first.id, by: -1)
+    #expect(layout.buttons(on: .left).map(\.id) == [second.id, first.id, third.id])
+    layout.shift(first.id, by: -1)
+    #expect(layout.buttons(on: .left).map(\.id) == [first.id, second.id, third.id])
+    layout.shift(first.id, by: -1)
+    #expect(layout.buttons(on: .left).map(\.id) == [first.id, second.id, third.id])
+}
+
 @Test func unknownFloatingActionsAreDroppedNotFatal() throws {
     let json = #"{"buttons":[{"id":"00000000-0000-4000-8000-000000000009","action":"warp","side":"left"},{"id":"00000000-0000-4000-8000-000000000008","action":"control.timer","side":"left","label":"T"}]}"#
     let layout = try JSONDecoder().decode(IslandFloatingLayout.self, from: Data(json.utf8))

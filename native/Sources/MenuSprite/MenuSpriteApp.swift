@@ -1,6 +1,7 @@
 import AgentProtocol
 import AIAccounts
 import AppKit
+import AppUpdates
 import Combine
 import PowerControl
 import SwiftUI
@@ -43,6 +44,7 @@ struct MenuSpriteMain {
         NewcomerRenderHarness.runIfRequested()
         AccountsRenderHarness.runIfRequested()
         WallpaperBandRenderHarness.runIfRequested()
+        UpdatesRenderHarness.runIfRequested()
         // The agent server alone, on a scratch store, for testing the `menusprite` command end to end.
         AgentSandbox.runIfRequested()
         let app = NSApplication.shared
@@ -54,11 +56,17 @@ struct MenuSpriteMain {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private(set) var powerStore: PowerStore!
     /// MenuSprite's one window; every full page opens in it on its own tab.
     private(set) var appWindow: AppWindowController!
     private var statusItem: NSStatusItem?
+    private var statusUpdateBadge: StatusItemUpdateBadgeView?
+    private var updateMenuItem: NSMenuItem?
+    private(set) var updatesController: any AppUpdateControlling = DisabledAppUpdater.shared
+    private var sparkleUpdater: SparkleAppUpdater?
+    private(set) var updatesModel: AppUpdatesModel = AppUpdatesModel(updater: DisabledAppUpdater.shared)
+    private var updateObserver: AppUpdateObservationToken?
     private var awakeObserver: AnyCancellable?
     private var iconObserver: NSObjectProtocol?
     private(set) var permissionStore: PermissionStore?
@@ -104,11 +112,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             MenuBarSpacing.enforce()
             MenuBarSpacing.startGuarding()
         }
-        appWindow = AppWindowController(pages: .init(make: { [unowned self] in makePage($0) },
-                                                     closed: { [unowned self] in pageClosed($0) },
-                                                     visibility: { [unowned self] page, visible in
-                                                         if page == .island { islandSettings?.visibilityChanged(visible) }
-                                                     }))
+        let madeUpdater = AppUpdatesFactory.makeUpdater()
+        updatesController = madeUpdater.controller
+        sparkleUpdater = madeUpdater.sparkle
+        updatesModel = AppUpdatesModel(updater: madeUpdater.controller)
+        updateObserver = madeUpdater.controller.observe { [weak self] _ in
+            self?.applyMenuBarIcon()
+            self?.refreshUpdateMenuItem()
+        }
+        appWindow = AppWindowController(
+            pages: .init(make: { [unowned self] in makePage($0) },
+                         closed: { [unowned self] in pageClosed($0) },
+                         visibility: { [unowned self] page, visible in
+                             if page == .island { islandSettings?.visibilityChanged(visible) }
+                         }),
+            updates: updatesModel
+        )
         installMenus()
         spriteMenuBar = SpriteMenuBar(store: monitoringStore, power: powerStore, showPower: { [weak self] in self?.showPower() }) { [weak self] config in
             self?.showMonitoring()
@@ -124,6 +143,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         accountsPanel = AccountsPanelController(store: accounts)
         spriteMenuBar?.openAccounts = { [weak self] anchor, window in self?.accountsPanel?.toggle(anchor: anchor, anchorWindow: window) }
         hub = HubPanelController(monitoring: monitoringStore, power: powerStore, accounts: accounts,
+                                 updates: updatesModel,
                                  actions: HubActions(openSprites: { [weak self] in self?.showMonitoring() },
                                                      openPermissions: { [weak self] in self?.showSettings() },
                                                      openPowerControls: { [weak self] in self?.showPower() },
@@ -138,6 +158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if !arguments.contains(where: { $0.hasPrefix("--") && $0.hasSuffix("-render") }) { powerStore.startKeepAwakeServices() }
             startIsland(accounts: accounts)
             if !arguments.contains(where: { $0.hasPrefix("--") && ($0.hasSuffix("-render") || $0.hasPrefix("--render-")) }) { startAgentServer() }
+            sparkleUpdater?.start()
         }
         if evidenceDirectory == nil { monitoringStore.start() }
         let workspace = NSWorkspace.shared.notificationCenter
@@ -239,6 +260,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let mainMenu = NSMenu()
         let applicationItem = NSMenuItem()
         let applicationMenu = NSMenu(title: "MenuSprite")
+        applicationMenu.addItem(NSMenuItem(title: "About MenuSprite", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: ""))
+        let updateItem = menuItem(AppUpdateCopy.checkTitle, #selector(performUpdateAction), "")
+        applicationMenu.addItem(updateItem)
+        updateMenuItem = updateItem
+        refreshUpdateMenuItem()
+        applicationMenu.addItem(.separator())
         applicationMenu.addItem(menuItem("Monitoring & Sprites…", #selector(showMonitoring), ","))
         applicationMenu.addItem(menuItem("Battery & Power…", #selector(showEnergy), "b"))
         applicationMenu.addItem(menuItem("AI Accounts…", #selector(showAccounts), ""))
@@ -253,6 +280,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mainMenu.addItem(applicationItem)
         let editItem = NSMenuItem()
         let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(NSMenuItem(title: "Undo", action: Selector(("undo:")), keyEquivalent: "z"))
+        let redo = NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(redo)
+        editMenu.addItem(.separator())
         for (title, action, key) in [("Cut", #selector(NSText.cut(_:)), "x"), ("Copy", #selector(NSText.copy(_:)), "c"), ("Paste", #selector(NSText.paste(_:)), "v"), ("Select All", #selector(NSText.selectAll(_:)), "a")] {
             editMenu.addItem(NSMenuItem(title: title, action: action, keyEquivalent: key))
         }
@@ -264,6 +296,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         windowMenu.addItem(menuItem("Close", #selector(closeFrontWindow), "w"))
         windowItem.submenu = windowMenu
         mainMenu.addItem(windowItem)
+        let helpItem = NSMenuItem()
+        let helpMenu = NSMenu(title: "Help")
+        helpMenu.addItem(menuItem("Report a Problem…", #selector(reportProblem), ""))
+        helpMenu.addItem(menuItem("Send Feedback…", #selector(sendFeedback), ""))
+        helpItem.submenu = helpMenu
+        mainMenu.addItem(helpItem)
+        NSApp.helpMenu = helpMenu
         NSApp.mainMenu = mainMenu
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -283,8 +322,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         iconObserver = NotificationCenter.default.addObserver(forName: MenuBarIconChoice.changed, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.applyMenuBarIcon() }
         }
-        awakeObserver = Publishers.CombineLatest3(powerStore.$awake.removeDuplicates(), powerStore.$awakeIcon.removeDuplicates(),
-                                                  powerStore.$awakeTint.removeDuplicates())
+        awakeObserver = Publishers.CombineLatest4(powerStore.$awake.removeDuplicates(), powerStore.$awakeIcon.removeDuplicates(),
+                                                  powerStore.$awakeTint.removeDuplicates(), powerStore.$rightClick.removeDuplicates())
             .dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
                 MainActor.assumeIsolated { self?.applyMenuBarIcon() }
             }
@@ -308,9 +347,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .durations: "Right-click to choose how long to keep this Mac awake"
         case .hub, .nothing: ""
         }
-        button.toolTip = ([awake ? "MenuSprite · keeping this Mac awake" : "MenuSprite"] + (hint.isEmpty ? [] : [hint])).joined(separator: "\n")
-        button.setAccessibilityValue(awake ? "Keeping this Mac awake" : nil)
+        let updateState = updatesModel.state
+        if statusUpdateBadge == nil {
+            let badge = StatusItemUpdateBadgeView()
+            button.addSubview(badge)
+            NSLayoutConstraint.activate([
+                badge.widthAnchor.constraint(equalToConstant: 7),
+                badge.heightAnchor.constraint(equalToConstant: 7),
+                badge.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -2),
+                badge.topAnchor.constraint(equalTo: button.topAnchor, constant: 2),
+            ])
+            statusUpdateBadge = badge
+        }
+        statusUpdateBadge?.isHidden = !updateState.needsAttention
+        statusUpdateBadge?.updateColors()
+
+        var tipLines: [String] = []
+        if let updateTip = AppUpdateCopy.tooltipStatus(for: updateState) {
+            tipLines.append(updateTip)
+            if awake { tipLines.append("Keeping this Mac awake") }
+        } else {
+            tipLines.append(awake ? "MenuSprite · keeping this Mac awake" : "MenuSprite")
+        }
+        if !hint.isEmpty { tipLines.append(hint) }
+        button.toolTip = tipLines.joined(separator: "\n")
+
+        var accessibilityParts: [String] = []
+        if let updateTip = AppUpdateCopy.tooltipStatus(for: updateState) { accessibilityParts.append(updateTip) }
+        if awake { accessibilityParts.append("Keeping this Mac awake") }
+        button.setAccessibilityValue(accessibilityParts.isEmpty ? nil : accessibilityParts.joined(separator: ", "))
         item.length = max(iconWidth, active?.size.width ?? 0) + 6
+    }
+
+    private func refreshUpdateMenuItem() {
+        guard let item = updateMenuItem else { return }
+        let state = updatesModel.state
+        if state.needsAttention {
+            item.title = AppUpdateCopy.menuTitle(for: state) ?? AppUpdateCopy.checkTitle
+            item.isEnabled = true
+        } else {
+            item.title = AppUpdateCopy.checkTitle
+            item.isEnabled = updatesModel.isAvailable && updatesModel.canCheckNow
+        }
+    }
+
+    @objc private func performUpdateAction() {
+        if updatesModel.state.needsAttention {
+            updatesModel.installNow()
+        } else {
+            updatesModel.checkNow()
+        }
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(performUpdateAction) {
+            updatesModel.refresh()
+            refreshUpdateMenuItem()
+            return menuItem.isEnabled
+        }
+        return true
     }
 
     @objc private func brandItemClicked() {
@@ -381,6 +476,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         environment.appPanel = { [weak self, weak island] in
             guard let self else { return AnyView(EmptyView()) }
             return AnyView(HubView(model: hubModel, monitoring: self.monitoringStore, power: self.powerStore, accounts: accounts,
+                                   updates: self.updatesModel,
                                    actions: HubActions(openSprites: { [weak self] in self?.showMonitoring() },
                                                        openPermissions: { [weak self] in self?.showSettings() },
                                                        openPowerControls: { [weak self] in self?.showPower() },
@@ -484,7 +580,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let store = PermissionStore()
             permissionStore = store
             store.opened()
-            return host(PermissionsView(store: store))
+            return host(PermissionsView(store: store, openPowerControls: { [weak self] in self?.showPower() }))
         }
     }
 
@@ -527,12 +623,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             panel.show(anchor: anchor, anchorWindow: window)
         }
     }
+    @objc func reportProblem() { FeedbackWindowController.shared.show(.problem) }
+    @objc func sendFeedback() { FeedbackWindowController.shared.show(.idea) }
     @objc func closeMonitoring() { monitoringWindow?.close() }
     @objc func closeSettings() { settingsWindow?.close() }
     @objc func closeFrontWindow() {
         // `keyWindow` is nil while no window of this app is focused, so a window is only matched
         // when it actually exists: `nil === nil` would otherwise swallow the command.
         if let window = appWindow.window, NSApp.keyWindow === window { window.close(); return }
+        if FeedbackWindowController.shared.closeIfKey() { return }
         if hub?.isVisible == true { hub?.close(); return }
         if accountsPanel?.isVisible == true { accountsPanel?.close(); return }
         if spriteMenuBar?.closePresentedBoard() == true { return }
@@ -565,6 +664,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        sparkleUpdater?.stop()
+        updateObserver?.cancel()
+        updateObserver = nil
         agentServer?.stop()
         island?.stop()
         appWindow.close()

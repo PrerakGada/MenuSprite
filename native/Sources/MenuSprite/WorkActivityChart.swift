@@ -38,9 +38,9 @@ final class WorkActivityPlot: NSView {
         NSColor(calibratedRed: 0.53, green: 0.43, blue: 0.82, alpha: 0.8).setFill()
         let dayWidth = plot.width * 86400 / duration
         let barWidth = max(1, min(20, dayWidth * 0.7))
-        for day in days {
+        for day in days where day.seconds > 0 {
             let x = plot.minX + plot.width * (day.date.addingTimeInterval(43200).timeIntervalSince(range.start) / duration)
-            let height = plot.height * day.seconds / 3600 / maximum
+            let height = max(1.5, plot.height * day.seconds / 3600 / maximum)
             guard x >= plot.minX, x <= plot.maxX else { continue }
             NSBezierPath(roundedRect: NSRect(x: x - barWidth / 2, y: plot.maxY - height, width: barWidth, height: height), xRadius: 2, yRadius: 2).fill()
         }

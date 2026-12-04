@@ -106,7 +106,7 @@ struct IslandLayoutCanvasView: View {
             .help("Add a button")
             .accessibilityLabel(side == .bottom ? "Add a button below the island" : "Add a button on the \(side.rawValue)")
             .popover(isPresented: Binding(get: { adding == side }, set: { if !$0 { adding = nil } }), arrowEdge: Self.edge(side)) {
-                IslandAddButtonPopover(environment: environment) { action in
+                IslandAddButtonPopover(environment: environment, dismiss: { adding = nil }) { action in
                     settings.update { _ = $0.floating.append(IslandFloatingButton(action: action, side: side)) }
                     adding = nil
                 }

@@ -30,6 +30,9 @@ enum SpendScanRunner {
 
     static func run(provider: AIProvider, paths: SpendPaths, cutoffDay: Int32, cutoffDate: Date,
                     calendar: Calendar, now: Date) throws -> Outcome {
+        guard provider.supportsSpendEstimates else {
+            return Outcome(aggregate: SpendAggregate(days: [], scannedAt: now.timeIntervalSince1970), stats: SpendScanStats())
+        }
         let started = Date()
         var stats = SpendScanStats()
         let files = try discover(paths.root(for: provider))

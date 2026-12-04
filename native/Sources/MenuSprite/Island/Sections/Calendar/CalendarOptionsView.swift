@@ -1,3 +1,4 @@
+import AppKit
 import IslandKit
 import SwiftUI
 
@@ -50,6 +51,9 @@ struct CalendarOptionsView: View {
             .toggleStyle(.switch)
         }
         .onAppear { model.refreshAccess() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.refreshAccess()
+        }
     }
 
     @ViewBuilder private var access: some View {

@@ -52,7 +52,23 @@ struct IslandSettingsView: View {
                     .labelsHidden()
                     .controlSize(.large)
             }
-            IslandMenuRoomHint(presentation: presentation, settings: settings, model: model) { environment.showPermissions() }
+            if !settings.value.enabled {
+                HStack(spacing: IslandSettingsStyle.rowGap) {
+                    IslandSettingsIcon(symbol: "capsule", tint: .secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Dynamic Island is off").font(.system(size: 13, weight: .medium))
+                        Text("Turn it on to show the island at the top of your screen. You can still adjust any settings below beforehand.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 16)
+                    Button("Turn On") { settings.update { $0.enabled = true } }
+                }
+                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(IslandSettingsStyle.cardFill))
+            }
+            IslandMenuRoomHint(presentation: presentation, settings: settings)
         }
     }
 
@@ -100,7 +116,7 @@ struct IslandTabRow: View {
                 Image(systemName: "arrow.up.forward.app").frame(width: 22)
             }
             .disabled(!canOpen)
-            .help("Open Dynamic Island")
+            .help(canOpen ? "Open Dynamic Island" : "Turn on Dynamic Island first")
             .accessibilityLabel("Open Dynamic Island")
             Spacer(minLength: 0)
         }
@@ -116,19 +132,29 @@ struct IslandTabRow: View {
     }
 }
 
-/// Under the title when the island would have to measure the menus on a display without a notch and
-/// cannot, because Accessibility is off.
+/// Under the title when "Show over the menus" is off on a display without a physical camera notch,
+/// where the resting cutout/wings stay hidden unless covering the menus is enabled.
 private struct IslandMenuRoomHint: View {
     @ObservedObject var presentation: IslandPresentation
     @ObservedObject var settings: IslandSettingsStore
-    @ObservedObject var model: IslandSettingsModel
-    let openPermissions: () -> Void
 
     var body: some View {
         let notched = presentation.display?.cutout.isPhysical
-        if IslandSettingsHints.menuRoomNeedsAccessibility(settings.value, displayIsNotched: notched, trusted: model.accessibilityTrusted) {
-            IslandAccessibilityHint(message: "Allow Accessibility so the island can find free room beside the menus on this display instead of hiding.",
-                                    openPermissions: openPermissions)
+        if IslandSettingsHints.nonNotchedCoversMenusOff(settings.value, displayIsNotched: notched) {
+            HStack(spacing: IslandSettingsStyle.rowGap) {
+                IslandSettingsIcon(symbol: "menubar.rectangle", tint: .orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Resting island is hidden on this display").font(.system(size: 13, weight: .medium))
+                    Text("This display has no camera notch and “Show over the menus” is off. Click the very top edge at the centre of the screen to open it, or turn “Show over the menus” back on.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 16)
+                Button("Show over the menus") { settings.update { $0.coversMenus = true } }
+            }
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.orange.opacity(0.09)))
         }
     }
 }
