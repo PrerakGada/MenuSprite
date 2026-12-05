@@ -81,14 +81,19 @@ struct HubKeepAwakeCard: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Keep going with the lid closed").font(.system(size: 14, weight: .medium)).foregroundStyle(.secondary)
                         Text(power.externalSleepDisabled
-                             ? "System sleep is disabled outside MenuSprite. Turn on power controls to restore normal sleep."
+                             ? "System sleep is switched off outside MenuSprite, likely by a removed app. Turn it back on here; macOS asks for an administrator password."
                              : "Needs power controls on so MenuSprite can prevent sleep with the lid shut.")
                             .font(.system(size: 11))
                             .foregroundStyle(power.externalSleepDisabled ? .orange : .secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 6)
-                    if let action = power.helperActionTitle {
+                    if power.externalSleepDisabled {
+                        Button("Turn sleep back on") { power.resetExternalSleepDisable() }
+                            .controlSize(.small)
+                            .disabled(power.busy)
+                            .accessibilityIdentifier("hub-keep-awake-restore-sleep")
+                    } else if let action = power.helperActionTitle {
                         Button(action) { power.enableHelper() }.controlSize(.small)
                     } else {
                         Button("Power Controls…", action: openPowerControls).controlSize(.small)

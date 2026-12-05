@@ -23,6 +23,7 @@ struct HubView: View {
                     .padding(.horizontal, 12)
                     .padding(.bottom, 10)
             }
+            HubExternalOverridesBanner(power: power, openPowerControls: actions.openPowerControls, close: close)
             HubTabRail(model: model)
                 .padding(.horizontal, 12)
                 .padding(.bottom, 12)

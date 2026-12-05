@@ -89,6 +89,26 @@ user-confirmed **Restore normal sleep** / **Reset & take over** button (`clearEx
 → `pmset disablesleep 0`), after which normal sleep resumes or MenuSprite cleanly claims closed-lid
 mode.
 
+**Settings left on by another app (5 Dec 2026, 0.6.4).** Prerak: people switching from other utilities
+delete them while a setting is still on, and then nothing can undo it: macOS has no switch for it, and
+MenuSprite's controls refused to fight a setting they did not own. `ExternalOverrides` (PowerControl)
+names three such leftovers; the store reads them on every battery refresh (`pmset -g` and the fan keys at
+most every 20 s, no privilege needed) and the Power page shows a **Left on by another app** section at the
+top of every tab, with a hub banner pointing at it. Each is cleared only on a click:
+
+| Leftover | Detected when | Cleared by |
+|---|---|---|
+| System sleep switched off | `SleepDisabled 1` and MenuSprite's closed-lid mode is not holding it | helper `clearExternalSleepDisable`; **without the helper, one macOS administrator prompt** running `pmset disablesleep 0` |
+| Charging switched off in the firmware | plugged in, charge (`CHTE`/`CH0B`/`CH0C`) or adapter (`CHIE`/`CH0I`/`CH0J`) key inhibited, MenuSprite's mode `.off` with no discharge/top up/recovery, no running battery app, macOS not calibrating or reporting a charging state of its own, and the level more than 2 points below macOS's limit | helper `allowCharging` (adapter key first, then charge key; refused while MenuSprite's own limit runs or AlDente/batt/BatteryKid is open) |
+| Fans held at a fixed speed | a controllable fan in forced mode while MenuSprite holds `.automatic` | helper `releaseFans` (refused while MenuSprite holds the fans or a fan app is running; reports a fan that stays forced) |
+
+The helper also no longer journals another app's charge block as the state to restore: `write()` records the
+normal value as `original`, so stopping MenuSprite's SMC limit leaves the Mac able to charge.
+Tests: `ExternalOverridesTests`. Render: `--power-render` writes `leftovers-off-*` and `leftovers-on-*`.
+**Not tried on hardware:** a real leftover charge block or forced fan (this Mac has neither now), and the
+administrator prompt. Whether macOS's own Optimized Charging uses the same firmware key is unknown; the
+charging row is gated on PowerUI's charging state for that reason, and only ever acts on a click.
+
 Not yet seen on hardware: a physical lid close/open on the new build, the dim, and the 5% stop.
 Keep the Mac ventilated. External display continuity depends on the Mac/display configuration.
 

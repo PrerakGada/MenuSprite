@@ -59,6 +59,9 @@ final class PowerStore: ObservableObject {
     /// macOS is charging to full to recalibrate its battery gauge, which overrides every limit.
     /// Its state `ChargingUpForGauging`; seen 31 Oct 19:34 to 1 Nov 08:25. `docs/charge-limit.md`.
     @Published private(set) var macOSCalibrating = false
+    /// PowerUI reports a charging state of its own other than plain charging (Optimized Charging, a
+    /// limit engaged, calibration). While it does, a firmware charging block is macOS's, not a leftover.
+    private var macOSManagesCharging = false
     /// The connected adapter, read only while a battery page is open.
     @Published private(set) var powerAdapter: PowerAdapterInfo?
     let history = BatteryHistoryStore()
@@ -291,17 +294,7 @@ final class PowerStore: ObservableObject {
     func askHelperForCapability() { if helperInstalled && helperCapability == nil { send(.init(.status)) } }
     func refresh() {
         refreshLocal()
-        if pageOpen && !helperInstalled {
-            let process = Process(), pipe = Pipe()
-            process.executableURL = URL(fileURLWithPath:"/usr/bin/pmset"); process.arguments = ["-g"]; process.standardOutput = pipe
-            if (try? process.run()) != nil {
-                let text = String(decoding:pipe.fileHandleForReading.readDataToEndOfFile(),as:UTF8.self); process.waitUntilExit()
-                snapshot.sleepDisabled = text.split(separator:"\n").compactMap { line -> Bool? in
-                    let fields = line.split(whereSeparator: { $0.isWhitespace })
-                    return fields.count == 2 && fields[0] == "SleepDisabled" ? fields[1] == "1" : nil
-                }.first
-            }
-        }
+        updateExternal(force: pageOpen)
         if helperInstalled { send(.init(.status)) }
     }
     private func refreshLocal() {
@@ -330,6 +323,7 @@ final class PowerStore: ObservableObject {
         }?.localizedName
         updateHelperState()
         if !helperInstalled { helperStatus = helperState == .needsApproval ? "Waiting for approval in System Settings" : (helperState == .missing ? "Missing from this copy of MenuSprite" : "Off"); snapshot.helperConnected = false }
+        updateExternal()
     }
     private func event() {
         refreshLocal(); reconcileAwake()
@@ -521,12 +515,104 @@ final class PowerStore: ObservableObject {
     /// deleting another utility). Never called automatically; if Keep Awake + closed-lid mode are
     /// on, `reconcileLid()` cleanly claims it once macOS confirms sleep is re-enabled.
     func resetExternalSleepDisable() {
+        lidAttemptAt = nil
+        guard helperInstalled else { clearSleepDisableWithAdministratorPrompt(); return }
+        send(.init(.clearExternalSleepDisable))
+    }
+
+    // MARK: Settings another app left on
+
+    /// Power settings that are on although MenuSprite did not set them, usually left by a deleted app.
+    /// Shown on the Power page and in the hub; each is cleared only by a click. See `ExternalOverrides`.
+    @Published private(set) var external = ExternalOverrides()
+    private var lastExternalRead: Date?
+    private var externalFans: [FanState] = []
+
+    /// Re-reads the leftovers. `pmset` and the fan keys are read at most every 20 s (both need no privilege);
+    /// the charge switches come from the battery reading that has just been taken.
+    func updateExternal(force: Bool = false) {
+        guard !Self.offline else { return }
+        let now = Date()
+        if force || lastExternalRead.map({ now.timeIntervalSince($0) >= 20 }) ?? true {
+            lastExternalRead = now
+            if let text = Self.output("/usr/bin/pmset", ["-g"]), let disabled = ExternalOverrides.sleepDisabled(pmset: text) {
+                snapshot.sleepDisabled = disabled
+            }
+            externalFans = BatteryHardware().fans()
+        }
+        let next = ExternalOverrides(
+            sleepDisabled: externalSleepDisabled,
+            chargingBlocked: ExternalOverrides.chargingBlocked(
+                pluggedIn: snapshot.pluggedIn, chargingAllowed: snapshot.chargingAllowed, adapterEnabled: snapshot.adapterEnabled,
+                percent: policyPercent, menuSpriteMode: snapshot.mode,
+                menuSpriteHolds: dischargeActive || topUpActive || snapshot.recoveryPending || batteryConflict != nil || busy,
+                macOSLimit: usesSystemLimit ? (enforced?.limit ?? systemLimit) : nil,
+                macOSBusy: macOSCalibrating || macOSManagesCharging),
+            fansForced: ExternalOverrides.fansForced(externalFans, menuSpriteHolds: fanTarget.isManual || snapshot.fanTarget?.isManual == true))
+        if next != external { external = next }
+    }
+    /// Sets the firmware's charge and adapter switches back to normal. Needs the power helper (root).
+    func allowChargingAgain() {
         guard helperInstalled else {
-            notice = "Turn on power controls first to reset system sleep."
+            notice = "Turn on power controls first. Only MenuSprite's power helper can switch charging back on in the firmware."
             NSSound.beep(); return
         }
-        lidAttemptAt = nil
-        send(.init(.clearExternalSleepDisable))
+        send(.init(.allowCharging))
+    }
+    /// Hands fans another app left forced back to macOS. Needs the power helper (root).
+    func releaseForcedFans() {
+        guard helperInstalled else {
+            notice = "Turn on power controls first. Only MenuSprite's power helper can hand the fans back to macOS."
+            NSSound.beep(); return
+        }
+        send(.init(.releaseFans))
+    }
+    /// Without the helper, `pmset disablesleep 0` still works through one administrator prompt from macOS.
+    private func clearSleepDisableWithAdministratorPrompt() {
+        guard !busy else { return }
+        busy = true
+        Task { [weak self] in
+            let failure = await Self.runAsAdministrator("/usr/bin/pmset disablesleep 0",
+                prompt: "MenuSprite will turn system sleep back on. Another app switched it off.")
+            guard let self else { return }
+            self.busy = false
+            self.updateExternal(force: true)
+            if let failure { self.notice = failure; NSSound.beep() }
+            else if self.snapshot.sleepDisabled == true { self.notice = "macOS still reports system sleep disabled." }
+            else { self.notice = nil; self.reconcileLid() }
+        }
+    }
+    /// Runs one fixed shell command through macOS's administrator prompt. Nil on success; nil too when the
+    /// person cancels the prompt, which is not an error to report.
+    nonisolated private static func runAsAdministrator(_ command: String, prompt: String) async -> String? {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let script = "do shell script \"\(command)\" with prompt \"\(prompt)\" with administrator privileges"
+                let process = Process(), pipe = Pipe()
+                process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+                process.arguments = ["-e", script]
+                process.standardOutput = pipe; process.standardError = pipe
+                do { try process.run() } catch { continuation.resume(returning: error.localizedDescription); return }
+                let text = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                process.waitUntilExit()
+                if process.terminationStatus == 0 || text.contains("-128") { continuation.resume(returning: nil) }
+                else { continuation.resume(returning: "macOS did not run the change: \(text.trimmingCharacters(in: .whitespacesAndNewlines))") }
+            }
+        }
+    }
+    private static func output(_ path: String, _ arguments: [String]) -> String? {
+        let process = Process(), pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: path); process.arguments = arguments; process.standardOutput = pipe
+        guard (try? process.run()) != nil else { return nil }
+        let text = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        return process.terminationStatus == 0 ? text : nil
+    }
+    /// Off-screen renders only: show leftovers without reading or sending anything.
+    func previewExternal(_ value: ExternalOverrides) {
+        guard Self.offline else { return }
+        external = value
+        if value.sleepDisabled { snapshot.sleepDisabled = true; snapshot.lidActive = false }
     }
     /// One repeating timer while awake with "Move pointer slightly" on; none otherwise.
     private func updateJiggle() {
@@ -786,7 +872,11 @@ final class PowerStore: ObservableObject {
         let limit = MSPowerUI.currentLimit()
         systemLimit = limit > 0 ? limit : nil
         enforced = EnforcedChargeLimit.current()
-        macOSCalibrating = MSPowerUI.chargingStateName() == "ChargingUpForGauging"
+        let chargingState = MSPowerUI.chargingStateName()
+        macOSCalibrating = chargingState == "ChargingUpForGauging"
+        macOSManagesCharging = chargingState.map { state in
+            ["Gaug", "Optimi", "Engaged", "Paused", "Hold", "Limit", "Inhibit"].contains { state.localizedCaseInsensitiveContains($0) }
+        } ?? false
         batteryAmperage = BatteryHardware().batteryFlow()?.amperage
         chargeLevel = BatteryHardware.stateOfCharge()
     }
@@ -913,6 +1003,7 @@ final class PowerStore: ObservableObject {
         request.fans = fanTarget
         let wroteLimit = request.action == .chargeLimit
         let switchedLowPower = request.action == .lowPower || request.action == .fans || request.action == .clearExternalSleepDisable
+            || request.action == .allowCharging || request.action == .releaseFans
         let isCommand = request.action != .status && request.action != .heartbeat
         if isCommand {
             // A limit asked for mid-command is not dropped: the latest target is re-applied
@@ -950,6 +1041,7 @@ final class PowerStore: ObservableObject {
                 ? Self.outdatedText
                 : response.error
             if isCommand, !quiet, response.error != nil { NSSound.beep() }
+            if switchedLowPower { self.refreshLocal(); self.updateExternal(force: true) }
             if response.mode != .off || response.lidActive || response.ledControl == true || response.fanTarget?.isManual == true {
                 if self.heartbeat == nil {
                     self.heartbeat = Timer.scheduledTimer(withTimeInterval:20,repeats:true) { [weak self] _ in MainActor.assumeIsolated { self?.send(.init(.heartbeat)) } }

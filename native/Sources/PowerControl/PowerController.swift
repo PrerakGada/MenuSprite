@@ -70,7 +70,10 @@ public final class PowerController {
             let normal = hardware.chargeValues(allow:true).merging(hardware.adapterValues(allow:true)) { $1 }[key]
             let inhibited = hardware.chargeValues(allow:false).merging(hardware.adapterValues(allow:false)) { $1 }[key]
             guard current == normal || current == inhibited else { throw PowerFailure("Unrecognized current \(key) state; cannot safely restore it") }
-            if recovery.original[key] == nil { recovery.original[key] = current }
+            // A block MenuSprite did not write is another app's leftover (one deleted while it held a
+            // limit). Restoring it would leave the Mac unable to charge after MenuSprite stops, so the
+            // state to return to is the normal one.
+            if recovery.original[key] == nil { recovery.original[key] = normal ?? current }
             recovery.previous[key] = current
             recovery.written[key] = value
             try save() // Journal intent before touching hardware, including partial writes.
@@ -171,6 +174,34 @@ public final class PowerController {
         if let failure { throw failure }
         recovery.fansOwned = nil; try save()
     }
+    // MARK: Leftovers from other apps
+
+    /// Sets the firmware's adapter and charge switches back to normal, adapter first so the Mac never
+    /// runs from its battery in between. Nothing is journaled: normal is what a restart leaves anyway.
+    func allowChargingAgain() throws {
+        let adapter = hardware.adapterValues(allow: true), charge = hardware.chargeValues(allow: true)
+        for (key, value) in adapter.sorted(by: { $0.key < $1.key }) + charge.sorted(by: { $0.key < $1.key }) {
+            guard let current = hardware.read(key) else { throw PowerFailure("Cannot read \(key)") }
+            if current != value { try hardware.writeControl(key, value) }
+        }
+        let state = hardware.snapshot()
+        guard state.chargingAllowed != false, state.adapterEnabled != false else {
+            throw PowerFailure("The firmware did not confirm charging is allowed again. Restart the Mac to reset it.")
+        }
+    }
+    /// Hands every forced fan back to macOS.
+    func releaseForcedFans() throws {
+        var failure: Error?
+        for fan in hardware.fans() where fan.manual {
+            do { try hardware.writeFan(fan.index, rpm: nil) } catch { failure = error }
+        }
+        if let failure { throw failure }
+        if let stuck = hardware.fans().first(where: { $0.manual }) {
+            throw PowerFailure("Fan \(stuck.index + 1) is still forced. Quit any fan app that is still running, then try again.")
+        }
+        if recovery.fansOwned == true { recovery.fansOwned = nil; try save() }
+    }
+
     public func restoreAll() throws {
         guard !recoveryUnavailable else { throw PowerFailure("Cannot restore an unreadable recovery journal") }
         restoreLED()
@@ -294,6 +325,19 @@ private func sleepDisabled() -> Bool? {
                 _ = try execute("/usr/bin/pmset", ["disablesleep", "0"])
                 guard sleepDisabled() == false else { throw PowerFailure("macOS did not confirm re-enabled sleep") }
                 recovery.lidOwned = false; deadline = nil; try save()
+                lastError = nil
+            case .allowCharging:
+                // Explicit user-confirmed clean-up of a charge or adapter block another battery app left
+                // in the firmware. Never while MenuSprite's own control or its recovery owns the keys.
+                guard mode == .off, recovery.original.isEmpty else { throw PowerFailure("MenuSprite's own charge control is running. Turn it off first.") }
+                try noBatteryConflict()
+                try allowChargingAgain()
+                lastError = nil
+            case .releaseFans:
+                // Explicit user-confirmed hand-back of fans another app left forced. Not while MenuSprite holds them.
+                guard !fanTarget.isManual else { throw PowerFailure("MenuSprite is holding the fans. Choose Automatic first.") }
+                try noFanConflict()
+                try releaseForcedFans()
                 lastError = nil
             case .chargeLimit:
                 // macOS enforces this itself, through sleep and after MenuSprite quits, so

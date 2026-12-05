@@ -1,4 +1,5 @@
 import AppKit
+import PowerControl
 import SwiftUI
 
 /// Draws the Controls page to PNG files without showing a window, saving a setting or reaching the
@@ -14,10 +15,14 @@ enum PowerRenderHarness {
         NSApplication.shared.setActivationPolicy(.prohibited)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         PowerStore.offline = true
-        for (name, state) in [("off", PowerHelperState.off), ("approval", .needsApproval), ("on", .on)] {
+        // The last two show every setting another app can leave on, with power controls off and on.
+        let leftovers = ExternalOverrides(sleepDisabled: true, chargingBlocked: true, fansForced: true)
+        for (name, state, external) in [("off", PowerHelperState.off, ExternalOverrides()), ("approval", .needsApproval, ExternalOverrides()),
+                                        ("on", .on, ExternalOverrides()), ("leftovers-off", .off, leftovers), ("leftovers-on", .on, leftovers)] {
             let suite = "MenuSprite.PowerRender.\(UUID().uuidString)"
             let store = PowerStore(preferences: UserDefaults(suiteName: suite)!)
             store.previewHelper(state)
+            store.previewExternal(external)
             for (suffix, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
                 let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 820, height: 1900), styleMask: [.borderless], backing: .buffered, defer: false)
                 let host = NSHostingView(rootView: PowerView(store: store).frame(width: 820, height: 1900))

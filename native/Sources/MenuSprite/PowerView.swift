@@ -95,6 +95,7 @@ struct PowerView: View {
             Form {
                 if store.helperState != .on || store.helperOutdated { Section { turnOn } }
                 noticeSection
+                externalSection
                 status
                 if store.usesSystemLimit { systemLimit } else if store.snapshot.chargeSupported { bandLimit } else {
                     Section("Charge limit") { Label(store.chargeUnsupportedReason, systemImage: "info.circle").foregroundStyle(.secondary) }
@@ -107,6 +108,7 @@ struct PowerView: View {
         case .awake:
             Form {
                 noticeSection
+                externalSection
                 awake
                 rules
                 lid
@@ -117,6 +119,7 @@ struct PowerView: View {
             Form {
                 if store.helperState != .on || store.helperOutdated { Section { turnOn } }
                 noticeSection
+                externalSection
                 fansSection
                 if store.helperInstalled || store.helperState == .needsApproval { helper }
             }
@@ -128,6 +131,7 @@ struct PowerView: View {
         Form {
             if store.helperState != .on || store.helperOutdated { Section { turnOn } }
             noticeSection
+            externalSection
             status
             if store.usesSystemLimit { systemLimit } else if store.snapshot.chargeSupported { bandLimit } else {
                 Section("Charge limit") { Label(store.chargeUnsupportedReason, systemImage: "info.circle").foregroundStyle(.secondary) }
@@ -142,6 +146,55 @@ struct PowerView: View {
             boardSection(board)
         }
         .formStyle(.grouped)
+    }
+
+    /// Settings another app left on, usually one that was deleted while they were active. Each row says
+    /// what is stuck and clears it on a click; nothing here runs by itself.
+    @ViewBuilder private var externalSection: some View {
+        let external = store.external
+        if external.any {
+            Section {
+                if external.sleepDisabled {
+                    externalRow(
+                        "System sleep is switched off",
+                        detail: store.runningSleepDisabler.map { "\($0) is running and may be holding it. Turn it off there first, or turn sleep back on here." }
+                            ?? "The Mac cannot sleep, even with the lid closed. No other sleep app is running, so it was most likely left by one that was removed."
+                            + (store.helperInstalled ? "" : " macOS asks for an administrator password."),
+                        action: store.lidClosed && store.awake ? "Reset & take over" : "Turn sleep back on",
+                        id: "power-external-sleep") { store.resetExternalSleepDisable() }
+                }
+                if external.chargingBlocked {
+                    externalRow(
+                        "Charging is switched off in the firmware",
+                        detail: "The charger is connected and the battery is below any limit, but charging (or the charger itself) is turned off by a setting MenuSprite and macOS did not make. Battery apps such as AlDente or batt leave this behind when removed while a limit was on."
+                            + (store.helperInstalled ? "" : " Needs power controls on."),
+                        action: "Let it charge",
+                        id: "power-external-charging") { store.allowChargingAgain() }
+                }
+                if external.fansForced {
+                    externalRow(
+                        "Fans are held at a fixed speed",
+                        detail: "A fan is in manual mode that MenuSprite did not set, so macOS no longer speeds it up or down with the heat. Fan apps such as Macs Fan Control or TG Pro leave this behind when removed."
+                            + (store.helperInstalled ? "" : " Needs power controls on."),
+                        action: "Give fans back to macOS",
+                        id: "power-external-fans") { store.releaseForcedFans() }
+                }
+            } header: {
+                titled("Left on by another app", tip: "Power settings that are on although MenuSprite did not set them. They outlive the app that set them, and macOS has no switch for them. MenuSprite changes them only when you click.")
+            }
+        }
+    }
+    private func externalRow(_ title: String, detail: String, action: String, id: String, perform: @escaping () -> Void) -> some View {
+        LabeledContent {
+            Button(action, action: perform)
+                .disabled(store.busy)
+                .accessibilityIdentifier(id)
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Label(title, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     @ViewBuilder private var noticeSection: some View {
@@ -552,23 +605,9 @@ struct PowerView: View {
                 switchRow("Dim the display to zero","Dims the display when the lid closes and brings the brightness back when it opens.",
                           isOn: Binding(get: { store.dimOnLid }, set: { store.dimOnLid = $0; store.settingsChanged() }), disabled: false)
             }
-            if store.externalSleepDisabled && store.helperInstalled {
-                LabeledContent {
-                    Button(store.lidClosed && store.awake ? "Reset & take over" : "Restore normal sleep") {
-                        store.resetExternalSleepDisable()
-                    }.disabled(store.busy)
-                } label: {
-                    VStack(alignment:.leading,spacing:2) {
-                        Text("System sleep is disabled outside MenuSprite").foregroundStyle(.orange)
-                        Text(store.runningSleepDisabler.map { "\($0) is running and may own it. Turn it off there first, or reset it here." }
-                             ?? "No other sleep utility is running — this is often left behind after deleting another app. MenuSprite won’t take over automatically.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-            }
         } header: { Text("Lid closed") } footer: {
-            if store.externalSleepDisabled && !store.helperInstalled {
-                Text("System sleep is disabled outside MenuSprite. Turn on power controls to reset it if the other utility was removed.").foregroundStyle(.orange)
+            if store.externalSleepDisabled {
+                Text("System sleep is switched off outside MenuSprite. See Left on by another app above.").foregroundStyle(.orange)
             } else if !store.helperInstalled {
                 Text("Turn on power controls above to use closed-lid mode.").foregroundStyle(.secondary)
             }
