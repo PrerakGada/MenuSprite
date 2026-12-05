@@ -49,12 +49,13 @@ final class SpritePlacement: ObservableObject {
         }
     }
     private static let backgroundKey = "MenuSprite.LeftStripBackground"
+    private var suppressNotifications = false
     var background: Background {
-        willSet { objectWillChange.send() }
+        willSet { if !suppressNotifications { objectWillChange.send() } }
         didSet {
             guard background != oldValue else { return }
             defaults.set(background.rawValue, forKey: Self.backgroundKey)
-            changed?()
+            if !suppressNotifications { changed?() }
         }
     }
 
@@ -62,7 +63,7 @@ final class SpritePlacement: ObservableObject {
     private static let delayKey = "MenuSprite.LeftStripHoverDelay"
     /// Seconds of resting on the strip before it fades to show the app's menus.
     var hoverDelay: Double {
-        willSet { objectWillChange.send() }
+        willSet { if !suppressNotifications { objectWillChange.send() } }
         didSet { defaults.set(hoverDelay, forKey: Self.delayKey) }
     }
 
@@ -78,13 +79,21 @@ final class SpritePlacement: ObservableObject {
     /// The strip as a whole. Off puts its sprites back on the right side without forgetting which they were,
     /// so turning it on again restores the same strip.
     var enabled: Bool {
-        willSet { objectWillChange.send() }
+        willSet { if !suppressNotifications { objectWillChange.send() } }
         didSet {
             guard enabled != oldValue else { return }
             defaults.set(enabled, forKey: Self.enabledKey)
-            changed?()
+            if !suppressNotifications { changed?() }
         }
     }
+
+    /// Snapshot of current Left Strip placement for profile sync and migration.
+    var snapshot: LeftStripSnapshot {
+        LeftStripSnapshot(leftIDs: left, enabled: enabled, background: background.rawValue)
+    }
+
+    /// The current set of sprite IDs placed on the Left Strip.
+    var leftIDs: Set<UUID> { left }
 
     /// Where the sprite is placed, whether or not the strip is on.
     func isLeft(_ id: UUID) -> Bool { left.contains(id) }
@@ -99,6 +108,25 @@ final class SpritePlacement: ObservableObject {
         if value { left.insert(id) } else { left.remove(id) }
         defaults.set(left.map(\.uuidString).sorted(), forKey: Self.key)
         changed?()
+    }
+
+    /// Atomically applies a profile's Left Strip placement and preferences in a single pass so
+    /// `SpriteMenuBar` rebuilds at most once. Pass `notify: false` when the caller (`MonitoringStore`)
+    /// is about to trigger `store.changed?()` immediately after.
+    func applyProfile(leftIDs: Set<UUID>, enabled: Bool? = nil, background: Background? = nil, notify: Bool = true) {
+        let nextEnabled = enabled ?? (leftIDs.isEmpty ? self.enabled : true)
+        let nextBackground = background ?? self.background
+        let didChange = left != leftIDs || self.enabled != nextEnabled || self.background != nextBackground
+        guard didChange else { return }
+
+        objectWillChange.send()
+        suppressNotifications = true
+        left = leftIDs
+        defaults.set(left.map(\.uuidString).sorted(), forKey: Self.key)
+        self.enabled = nextEnabled
+        self.background = nextBackground
+        suppressNotifications = false
+        if notify { changed?() }
     }
 }
 

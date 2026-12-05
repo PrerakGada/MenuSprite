@@ -104,6 +104,7 @@ struct SpecEmitter {
         case .text: content = template(node.segments)
         case .icon: content = .string(node.symbol)
         case .bar, .battery: content = node.variable.map(JSONValue.string) ?? .null
+        case .dot: content = .null
         }
         return Self.ordered(JSONMember(node.kind.rawValue, content), members, container: node.kind.isContainer)
     }
@@ -129,6 +130,10 @@ struct SpecEmitter {
         if style.shrinkToFit != d.shrinkToFit { members.append(JSONMember("shrink", .bool(style.shrinkToFit))) }
         if style.chargeInside != d.chargeInside { members.append(JSONMember("chargeInside", .bool(style.chargeInside))) }
         if style.maximum != d.maximum { members.append(JSONMember("max", .number(style.maximum))) }
+        if style.background != d.background, let bg = style.background { members.append(JSONMember("background", SpecColor.json(bg))) }
+        if style.cornerRadius != d.cornerRadius, let radius = style.cornerRadius { members.append(JSONMember("cornerRadius", .number(radius))) }
+        if style.barStyle != d.barStyle, let barStyle = style.barStyle { members.append(JSONMember("barStyle", .string(barStyle.rawValue))) }
+        if style.fontDesign != d.fontDesign, let fontDesign = style.fontDesign { members.append(JSONMember("fontDesign", .string(fontDesign.rawValue))) }
         return members
     }
 

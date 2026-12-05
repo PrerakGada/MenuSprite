@@ -12,15 +12,158 @@ private enum Theme {
     })
 }
 
+enum PermissionScope: String, CaseIterable, Identifiable {
+    case used = "Used by MenuSprite"
+    case all = "All macOS Permissions (35)"
+    var id: String { rawValue }
+}
+
 struct PermissionsView: View {
     @ObservedObject var store: PermissionStore
     var openPowerControls: (() -> Void)? = nil
+    var embedded: Bool = false
+    @State private var scope: PermissionScope
+    @State private var grantedOnly = false
+
+    /// Permissions backed by live MenuSprite features (progressive-disclosure default tier).
+    static let activePermissionIDs: Set<PermissionID> = [
+        .accessibility, .screenRecording, .location, .bluetooth, .automation,
+        .login, .backgroundHelpers, .administrator, .hardware
+    ]
+
+    static func activeUsage(for id: PermissionID) -> String? {
+        switch id {
+        case .accessibility: "Pointer nudging, Arc tab names, and Dynamic Island controls"
+        case .screenRecording: "Exact wallpaper matching behind the Left Strip"
+        case .location: "Current Wi-Fi network name in Wi-Fi sprites & board"
+        case .bluetooth: "Bluetooth accessories and headphone battery levels"
+        case .automation: "Resuming paused Claude Code sessions in iTerm2 after account switch"
+        default: nil
+        }
+    }
+
+    init(store: PermissionStore, openPowerControls: (() -> Void)? = nil, embedded: Bool = false) {
+        self.store = store
+        self.openPowerControls = openPowerControls
+        self.embedded = embedded
+        _scope = State(initialValue: embedded ? .used : .all)
+    }
+
+    private var displayedPermissions: [Permission] {
+        let query = store.search.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !embedded {
+            let base = store.visiblePermissions
+            if scope == .used && store.filter == .all && query.isEmpty {
+                return base.filter { Self.activePermissionIDs.contains($0.id) }
+            }
+            return base
+        }
+        return PermissionCatalog.all.filter { permission in
+            permission.matches(query)
+                && (scope == .all || Self.activePermissionIDs.contains(permission.id))
+                && (!grantedOnly || store.observation(for: permission.id).state.isGranted)
+        }
+    }
+
+    private var totalInScope: Int {
+        if embedded {
+            return scope == .used ? Self.activePermissionIDs.count : PermissionCatalog.all.count
+        }
+        return scope == .used && store.filter == .all ? Self.activePermissionIDs.count : PermissionCatalog.all.count
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            header
+            if !embedded {
+                header
+                Divider()
+            }
+            controlsBar
+            if embedded { Divider() }
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if displayedPermissions.isEmpty {
+                        ContentUnavailableView {
+                            Label("No matching permissions", systemImage: "magnifyingglass")
+                        } description: {
+                            Text(scope == .used
+                                 ? "Try another search or switch to All macOS Permissions (35) to see every category."
+                                 : "Try another search or clear filters to see every category.")
+                        } actions: {
+                            Button("Show all") {
+                                store.search = ""
+                                store.filter = .all
+                                grantedOnly = false
+                                scope = .all
+                            }
+                        }
+                        .frame(maxWidth: .infinity).padding(.vertical, 60)
+                    }
+                    ForEach(PermissionCatalog.groups, id: \.self) { group in
+                        let rows = displayedPermissions.filter { $0.group == group }
+                        if !rows.isEmpty {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(group).font(.headline)
+                                if rows.first?.isOtherAccess == true {
+                                    Text("Registrations and app-owned resources")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }.padding(.top, 18).padding(.bottom, 8)
+                            VStack(spacing: 0) {
+                                ForEach(rows) { permission in
+                                    PermissionRow(permission: permission, store: store, openPowerControls: openPowerControls)
+                                    if permission.id != rows.last?.id { Divider().padding(.leading, 52) }
+                                }
+                            }
+                            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(.separator.opacity(0.35)))
+                        }
+                    }
+                    if scope == .used && store.search.isEmpty && !grantedOnly {
+                        HStack(spacing: 8) {
+                            Image(systemName: "info.circle").foregroundStyle(.secondary)
+                            Text("Showing the \(Self.activePermissionIDs.count) permissions used by MenuSprite features. Switch to All macOS Permissions (35) for the full system audit.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Spacer(minLength: 8)
+                            Button("Show all 35") { scope = .all }
+                                .controlSize(.small)
+                        }
+                        .padding(.top, 16)
+                    }
+                }
+                .padding(.horizontal, embedded ? 20 : 26).padding(.bottom, 24)
+            }
+            .accessibilityIdentifier("permissions-list")
             Divider()
-            HStack(spacing: 16) {
+            footer
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+        .tint(Theme.violet)
+        .frame(minWidth: embedded ? 600 : 870, minHeight: embedded ? 420 : 520)
+    }
+
+    private var controlsBar: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Picker("Scope", selection: $scope) {
+                    ForEach(PermissionScope.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                .accessibilityIdentifier("permission-scope")
+
+                if embedded {
+                    Toggle("Granted", isOn: $grantedOnly)
+                        .toggleStyle(.checkbox).controlSize(.small)
+                } else {
+                    Picker("Show", selection: $store.filter) {
+                        ForEach(PermissionFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented).labelsHidden().fixedSize()
+                }
+
+                Spacer(minLength: 4)
+
                 HStack(spacing: 7) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                     TextField("Search permissions", text: $store.search)
@@ -32,62 +175,27 @@ struct PermissionsView: View {
                             .help("Clear search").accessibilityLabel("Clear search")
                     }
                 }
-                .padding(8)
+                .padding(.horizontal, 8).padding(.vertical, 5)
                 .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
                 .overlay(RoundedRectangle(cornerRadius: 7).stroke(.separator.opacity(0.5)))
-                .frame(maxWidth: 300)
-                Picker("Show", selection: $store.filter) {
-                    ForEach(PermissionFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
-                Spacer(minLength: 0)
-                Text("\(store.visiblePermissions.count) of \(PermissionCatalog.all.count)")
-                    .font(.callout).foregroundStyle(.secondary).monospacedDigit()
-            }
-            .padding(.horizontal, 26).padding(.vertical, 13)
+                .frame(maxWidth: embedded ? 220 : 260)
 
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if store.visiblePermissions.isEmpty {
-                        ContentUnavailableView {
-                            Label("No matching permissions", systemImage: "magnifyingglass")
-                        } description: {
-                            Text("Try another search or choose All to see every category.")
-                        } actions: {
-                            Button("Show all") { store.search = ""; store.filter = .all }
-                        }
-                        .frame(maxWidth: .infinity).padding(.vertical, 60)
+                Text("\(displayedPermissions.count) of \(totalInScope)")
+                    .font(.callout).foregroundStyle(.secondary).monospacedDigit()
+
+                if embedded {
+                    Button { store.refresh() } label: {
+                        Image(systemName: "arrow.clockwise")
                     }
-                    ForEach(PermissionCatalog.groups, id: \.self) { group in
-                        let rows = store.visiblePermissions.filter { $0.group == group }
-                        if !rows.isEmpty {
-                            HStack(alignment: .firstTextBaseline) {
-                                Text(group).font(.headline)
-                                if rows.first?.isOtherAccess == true {
-                                    Text("Registrations and app-owned resources")
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                            }.padding(.top, 19).padding(.bottom, 9)
-                            VStack(spacing: 0) {
-                                ForEach(rows) { permission in
-                                    PermissionRow(permission: permission, store: store, openPowerControls: openPowerControls)
-                                    if permission.id != rows.last?.id { Divider().padding(.leading, 52) }
-                                }
-                            }
-                            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(.separator.opacity(0.35)))
-                        }
-                    }
+                    .disabled(store.isRefreshing)
+                    .keyboardShortcut("r", modifiers: .command)
+                    .help("Refresh permission status (⌘R)")
+                    .accessibilityLabel("Refresh permissions")
+                    .accessibilityIdentifier("refresh-permissions")
                 }
-                .padding(.horizontal, 26).padding(.bottom, 24)
             }
-            .accessibilityIdentifier("permissions-list")
-            Divider()
-            footer
         }
-        .background(Color(nsColor: .windowBackgroundColor))
-        .tint(Theme.violet)
-        .frame(minWidth: 870, minHeight: 520)
+        .padding(.horizontal, embedded ? 20 : 26).padding(.vertical, 12)
     }
 
     private var header: some View {
@@ -162,7 +270,10 @@ private struct PermissionRow: View {
                                 .fixedSize(horizontal: false, vertical: true)
                             Text(permission.purpose).font(.system(size: 12)).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
-                            Text("Used by: \(permission.usedBy)").font(.system(size: 11)).foregroundStyle(.secondary)
+                            let usedByText = (permission.usedBy == "Not used by MenuSprite")
+                                ? (PermissionsView.activeUsage(for: permission.id) ?? permission.usedBy)
+                                : permission.usedBy
+                            Text("Used by: \(usedByText)").font(.system(size: 11)).foregroundStyle(.secondary)
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }.contentShape(Rectangle())
                 }

@@ -72,12 +72,13 @@ public struct SpriteDesign: Codable, Sendable, Equatable {
 // MARK: - Nodes
 
 public enum DesignNodeKind: String, Codable, Sendable, CaseIterable {
-    case row, column, text, icon, bar, battery
+    case row, column, text, icon, bar, battery, dot
     public var isContainer: Bool { self == .row || self == .column }
     public var title: String {
         switch self {
         case .row: "Row"; case .column: "Column"; case .text: "Text"
         case .icon: "Icon"; case .bar: "Level bar"; case .battery: "Battery"
+        case .dot: "Dot"
         }
     }
 }
@@ -107,10 +108,46 @@ public enum DesignJustify: String, Codable, Sendable, CaseIterable {
     }
 }
 
+/// How a `.bar` node visualizes its level. Defaults to `.vertical` when omitted in saved JSON.
+public enum BarStyle: String, Codable, Sendable, CaseIterable {
+    case vertical, horizontal, segmented, ring
+    public var title: String {
+        switch self {
+        case .vertical: "Vertical"
+        case .horizontal: "Horizontal"
+        case .segmented: "Segmented"
+        case .ring: "Ring"
+        }
+    }
+}
+
+/// Typography design for text nodes (and inherited from containers when unset on children).
+public enum FontDesign: String, Codable, Sendable, CaseIterable {
+    case `default`, rounded, monospaced
+    public var title: String {
+        switch self {
+        case .default: "System"
+        case .rounded: "Rounded"
+        case .monospaced: "Monospaced"
+        }
+    }
+}
+
+/// Recommended optical styling constants for newly created and layout-switched sprites.
+public enum DesignOpticalDefaults {
+    public static let labelOpacity: Double = 0.68
+    public static let labelSize: Double = 8.5
+    public static let valueSize: Double = 11.5
+    public static let pillPadding: Double = 6
+    public static let barTrackAlpha: Double = 0.18
+    public static let barCornerRadius: Double = 2.5
+    public static let defaultFontDesign: FontDesign = .rounded
+}
+
 public struct NodeStyle: Codable, Sendable, Equatable {
-    /// "inherit" takes the parent's colour, "auto" follows the menu bar's appearance, else RRGGBB.
+    /// "inherit" takes the parent's colour, "auto" follows the menu bar's appearance, else RRGGBB or system name.
     public var color: String = "inherit"
-    /// Point size of text, or the height of an icon's slot, or the width of a level bar.
+    /// Point size of text, height of an icon's slot, width/diameter of a bar, or diameter of a dot.
     public var size: Double?
     public var weight: DesignWeight = .regular
     /// Fixed-width digits, so a changing number does not shuffle its neighbours.
@@ -121,7 +158,7 @@ public struct NodeStyle: Codable, Sendable, Equatable {
     /// Space between a container's children.
     public var gap: Double = 4
     public var justify: DesignJustify = .center
-    /// Leading and trailing padding of a container.
+    /// Leading and trailing padding of a container (or pill badge).
     public var padding: Double = 0
     public var hidden: Bool = false
     /// Text that gives up size (down to 6.5 pt) before it widens its column or overflows the bar:
@@ -131,10 +168,28 @@ public struct NodeStyle: Codable, Sendable, Equatable {
     public var chargeInside: Bool = true
     /// Level bar only: the value that fills it.
     public var maximum: Double = 100
+    /// Optional capsule/surface fill: nil/"none", "pill" (adaptive subtle capsule), "tinted" (tinted from ink/accent),
+    /// or a hex / `SpriteColors` system color name.
+    public var background: String?
+    /// Optional corner radius for `background`; nil draws a full capsule (half height).
+    public var cornerRadius: Double?
+    /// Level bar style; nil renders as `.vertical` for full backwards compatibility.
+    public var barStyle: BarStyle?
+    /// Font design for text (or inherited by child texts); nil renders as `.default`.
+    public var fontDesign: FontDesign?
+
+    public var effectiveBarStyle: BarStyle { barStyle ?? .vertical }
+    public var effectiveFontDesign: FontDesign { fontDesign ?? .default }
+    public var hasBackground: Bool {
+        guard let bg = background?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !bg.isEmpty, bg.lowercased() != "none" else { return false }
+        return true
+    }
 
     public init() {}
     enum CodingKeys: String, CodingKey {
         case color, size, weight, tabular, opacity, align, gap, justify, padding, hidden, shrinkToFit, chargeInside, maximum
+        case background, cornerRadius, barStyle, fontDesign
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -152,6 +207,10 @@ public struct NodeStyle: Codable, Sendable, Equatable {
         shrinkToFit = try c.decodeIfPresent(Bool.self, forKey: .shrinkToFit) ?? d.shrinkToFit
         chargeInside = try c.decodeIfPresent(Bool.self, forKey: .chargeInside) ?? d.chargeInside
         maximum = try c.decodeIfPresent(Double.self, forKey: .maximum) ?? d.maximum
+        background = try c.decodeIfPresent(String.self, forKey: .background)
+        cornerRadius = try c.decodeIfPresent(Double.self, forKey: .cornerRadius)
+        barStyle = try c.decodeIfPresent(BarStyle.self, forKey: .barStyle)
+        fontDesign = try c.decodeIfPresent(FontDesign.self, forKey: .fontDesign)
     }
 }
 
@@ -199,6 +258,14 @@ public struct DesignNode: Codable, Sendable, Equatable, Identifiable {
     public static func text(_ segments: [TextSegment], size: Double = 12, name: String = "") -> Self {
         var style = NodeStyle(); style.size = size
         return Self(kind: .text, name: name, segments: segments, style: style)
+    }
+    public static func dot(size: Double = 6, color: String = "green", name: String = "Dot") -> Self {
+        var style = NodeStyle(); style.size = size; style.color = color
+        return Self(kind: .dot, name: name, style: style)
+    }
+    public static func bar(_ variable: String?, style barStyle: BarStyle? = nil, size: Double? = nil, name: String = "Bar") -> Self {
+        var style = NodeStyle(); style.barStyle = barStyle; style.size = size
+        return Self(kind: .bar, name: name, variable: variable, style: style)
     }
 
     /// This node and every node beneath it, depth first.
@@ -915,5 +982,439 @@ extension SpriteDesign {
             }
         }
         return design
+    }
+}
+
+// MARK: - Quick Layout Switcher
+
+/// One-click menu-bar layout presets used by Sprite Studio to switch visual arrangements
+/// while preserving bound values, labels, icons, rules, and click boards.
+public enum SpriteQuickLayout: String, Codable, Sendable, CaseIterable, Identifiable {
+    case stacked, inline, twoRows, bar, ring, pill
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .stacked: "Stacked"
+        case .inline: "Inline"
+        case .twoRows: "Two rows"
+        case .bar: "Bar"
+        case .ring: "Ring"
+        case .pill: "Pill"
+        }
+    }
+
+    public var symbol: String {
+        switch self {
+        case .stacked: "rectangle.split.1x2"
+        case .inline: "rectangle.split.2x1"
+        case .twoRows: "list.bullet"
+        case .bar: "chart.bar.fill"
+        case .ring: "circle.dotted.and.circle"
+        case .pill: "capsule.fill"
+        }
+    }
+}
+
+extension SpriteDesign {
+    /// Best-fit quick layout matching this design's current tree structure.
+    public var inferredQuickLayout: SpriteQuickLayout {
+        if root.style.hasBackground { return .pill }
+        let all = root.flattened
+        if all.contains(where: { $0.kind == .bar && $0.style.effectiveBarStyle == .ring }) { return .ring }
+        if all.contains(where: { $0.kind == .bar }) { return .bar }
+        if all.contains(where: { $0.kind == .column && ($0.style.justify == .even || $0.children.contains(where: { $0.kind == .row })) }) {
+            return .twoRows
+        }
+        if all.contains(where: { $0.kind == .column && $0.children.contains(where: { $0.kind == .text }) }) {
+            return .stacked
+        }
+        return .inline
+    }
+
+    /// Rebuilds the face tree into `layout` while preserving bound variables, labels, icons,
+    /// status dots, typography choices, click boards, and rule targets.
+    public mutating func convertLayout(to layout: SpriteQuickLayout) {
+        self = convertedLayout(to: layout)
+    }
+
+    /// Returns a copy of this design arranged in `layout`, preserving bound variables, labels,
+    /// icons, status dots, typography choices, click boards, and remapped rule targets.
+    public func convertedLayout(to layout: SpriteQuickLayout) -> SpriteDesign {
+        let extracted = extractLayoutElements()
+        let fontDesign = extracted.fontDesign
+        let rootColor = root.style.color
+        let rootOpacity = root.style.opacity
+
+        var idMap: [String: String] = [:]
+        var readingNodes: [DesignNode] = []
+
+        func makeLabel(_ text: String, size: Double, weight: DesignWeight, align: DesignAlign = .center, shrink: Bool = false) -> DesignNode {
+            var node = DesignNode.text([.literal(text)], size: size, name: "Label")
+            node.style.weight = weight
+            node.style.tabular = false
+            node.style.opacity = DesignOpticalDefaults.labelOpacity
+            node.style.align = align
+            node.style.shrinkToFit = shrink
+            node.style.fontDesign = fontDesign
+            return node
+        }
+
+        func makeValue(_ entry: ExtractedEntry, size: Double, align: DesignAlign = .trailing) -> (node: DesignNode, valueID: String, percentID: String?) {
+            var value = DesignNode.text([.value(entry.variableID)], size: size, name: "Value")
+            value.style.weight = entry.weight
+            value.style.tabular = true
+            value.style.align = align
+            value.style.fontDesign = fontDesign
+            if let color = entry.valueColor { value.style.color = color }
+            guard entry.hasSplitPercent else { return (value, value.id, nil) }
+            var percent = DesignNode.text([.literal("%")], size: size, name: "%")
+            percent.style.weight = entry.weight
+            percent.style.tabular = false
+            percent.style.align = .leading
+            percent.style.fontDesign = fontDesign
+            var joined = DesignNode.row([value, percent], gap: 0, name: "Value")
+            joined.style.align = align
+            return (joined, value.id, percent.id)
+        }
+
+        func recordEntryMap(_ entry: ExtractedEntry, containerID: String, labelID: String?, valueID: String?, percentID: String?, barID: String?) {
+            if let old = entry.oldContainerID { idMap[old] = containerID }
+            if let old = entry.oldLabelID, let target = labelID ?? valueID { idMap[old] = target }
+            if let old = entry.oldValueID { idMap[old] = valueID ?? barID ?? containerID }
+            if let old = entry.oldPercentID, let target = percentID ?? valueID { idMap[old] = target }
+            if let old = entry.oldBarID { idMap[old] = barID ?? valueID ?? containerID }
+        }
+
+        let entries = extracted.entries
+        if !entries.isEmpty {
+            switch layout {
+            case .stacked:
+                for entry in entries {
+                    let label = makeLabel(entry.label, size: DesignOpticalDefaults.labelSize, weight: .medium, shrink: true)
+                    let (value, valueID, percentID) = makeValue(entry, size: DesignOpticalDefaults.valueSize, align: .center)
+                    var column = DesignNode.column([label, value], gap: 1.5, name: "Reading")
+                    column.style.justify = .center
+                    if let color = entry.containerColor { column.style.color = color }
+                    recordEntryMap(entry, containerID: column.id, labelID: label.id, valueID: valueID, percentID: percentID, barID: nil)
+                    readingNodes.append(column)
+                }
+
+            case .inline:
+                for entry in entries {
+                    let label = makeLabel(entry.label, size: 11, weight: .medium, align: .leading)
+                    let (value, valueID, percentID) = makeValue(entry, size: 12, align: .trailing)
+                    var row = DesignNode.row([label, value], gap: 4, name: "Reading")
+                    if let color = entry.containerColor { row.style.color = color }
+                    recordEntryMap(entry, containerID: row.id, labelID: label.id, valueID: valueID, percentID: percentID, barID: nil)
+                    readingNodes.append(row)
+                }
+
+            case .twoRows:
+                for first in stride(from: 0, to: entries.count, by: 2) {
+                    let pair = Array(entries[first..<min(first + 2, entries.count)])
+                    var rows: [DesignNode] = []
+                    for entry in pair {
+                        let label = makeLabel(entry.label, size: 8, weight: .semibold, align: .leading)
+                        let (value, valueID, percentID) = makeValue(entry, size: 11, align: .trailing)
+                        var row = DesignNode.row([label, value], gap: 4, name: "Reading")
+                        row.style.justify = .spaceBetween
+                        if let color = entry.containerColor { row.style.color = color }
+                        recordEntryMap(entry, containerID: row.id, labelID: label.id, valueID: valueID, percentID: percentID, barID: nil)
+                        rows.append(row)
+                    }
+                    var column = DesignNode.column(rows, gap: 2, name: "Pair")
+                    column.style.justify = .even
+                    readingNodes.append(column)
+                }
+
+            case .bar:
+                let barWidth: Double = entries.count > 2 ? 20 : 28
+                for entry in entries {
+                    let label = makeLabel(entry.label, size: 9, weight: .medium, align: .leading)
+                    var bar = DesignNode.bar(entry.variableID, style: .horizontal, size: barWidth, name: "Bar")
+                    bar.style.maximum = entry.maximum
+                    if let color = entry.barColor { bar.style.color = color }
+                    let (value, valueID, percentID) = makeValue(entry, size: 11, align: .trailing)
+                    var row = DesignNode.row([label, bar, value], gap: 4, name: "Reading")
+                    if let color = entry.containerColor { row.style.color = color }
+                    recordEntryMap(entry, containerID: row.id, labelID: label.id, valueID: valueID, percentID: percentID, barID: bar.id)
+                    readingNodes.append(row)
+                }
+
+            case .ring:
+                for entry in entries {
+                    var ring = DesignNode.bar(entry.variableID, style: .ring, size: 15, name: "Ring")
+                    ring.style.maximum = entry.maximum
+                    if let color = entry.barColor { ring.style.color = color }
+                    let label = makeLabel(entry.label, size: 8, weight: .medium, align: .leading, shrink: true)
+                    let (value, valueID, percentID) = makeValue(entry, size: 10.5, align: .leading)
+                    var readout = DesignNode.column([label, value], gap: 1, name: "Readout")
+                    readout.style.justify = .center
+                    var row = DesignNode.row([ring, readout], gap: 4, name: "Reading")
+                    if let color = entry.containerColor { row.style.color = color }
+                    recordEntryMap(entry, containerID: row.id, labelID: label.id, valueID: valueID, percentID: percentID, barID: ring.id)
+                    readingNodes.append(row)
+                }
+
+            case .pill:
+                for entry in entries {
+                    let label = makeLabel(entry.label, size: 10.5, weight: .medium, align: .leading)
+                    let (value, valueID, percentID) = makeValue(entry, size: 11.5, align: .trailing)
+                    var row = DesignNode.row([label, value], gap: 4, name: "Reading")
+                    if let color = entry.containerColor { row.style.color = color }
+                    recordEntryMap(entry, containerID: row.id, labelID: label.id, valueID: valueID, percentID: percentID, barID: nil)
+                    readingNodes.append(row)
+                }
+            }
+        } else if !extracted.literals.isEmpty {
+            // Pure literal sprite with no bound variables: keep every text piece intact.
+            let literalNodes: [DesignNode] = extracted.literals.map { item in
+                var node = DesignNode.text([.literal(item.text)], size: layout == .stacked || layout == .twoRows ? 10 : 12, name: item.name)
+                node.style.tabular = false
+                node.style.fontDesign = fontDesign
+                idMap[item.oldID] = node.id
+                return node
+            }
+            if layout == .stacked || layout == .twoRows {
+                var column = DesignNode.column(literalNodes, gap: 1.5, name: "Text")
+                column.style.justify = layout == .twoRows ? .even : .center
+                readingNodes = [column]
+            } else {
+                readingNodes = literalNodes
+            }
+        }
+
+        let readingsGap: Double = switch layout {
+        case .stacked: 6
+        case .inline, .pill: 7
+        case .twoRows: 7
+        case .bar, .ring: 6
+        }
+
+        var topChildren: [DesignNode] = []
+        let readingsContainer: DesignNode? = readingNodes.isEmpty ? nil
+            : (readingNodes.count == 1 ? readingNodes[0] : DesignNode.row(readingNodes, gap: readingsGap, name: "Readings"))
+
+        if var iconNode = extracted.icon {
+            if iconNode.kind == .battery && readingsContainer != nil {
+                iconNode.style.chargeInside = false
+            }
+            let newIcon = iconNode.reidentified()
+            idMap[iconNode.id] = newIcon.id
+            if let readingsContainer {
+                topChildren = extracted.iconTrailing ? [readingsContainer, newIcon] : [newIcon, readingsContainer]
+            } else {
+                topChildren = [newIcon]
+            }
+        } else if let readingsContainer {
+            topChildren = [readingsContainer]
+        }
+
+        for dot in extracted.dots {
+            let newDot = dot.reidentified()
+            idMap[dot.id] = newDot.id
+            topChildren.append(newDot)
+        }
+
+        var newRoot = DesignNode.row(topChildren, gap: layout == .pill ? 5 : 5, name: root.name.isEmpty ? "Sprite" : root.name)
+        newRoot.style.color = rootColor
+        newRoot.style.opacity = rootOpacity
+        newRoot.style.fontDesign = fontDesign
+        if layout == .pill {
+            newRoot.style.background = "pill"
+            newRoot.style.cornerRadius = nil
+            newRoot.style.padding = DesignOpticalDefaults.pillPadding
+        } else {
+            newRoot.style.background = nil
+            newRoot.style.cornerRadius = nil
+            newRoot.style.padding = 3
+        }
+        idMap[root.id] = newRoot.id
+
+        // Remap rule action targets so existing threshold/pace/visibility rules keep working.
+        let remappedRules: [SpriteRule] = rules.map { rule in
+            var rule = rule
+            rule.branches = rule.branches.map { branch in
+                var branch = branch
+                branch.actions = branch.actions.map { action in
+                    var action = action
+                    if let mapped = idMap[action.target] { action.target = mapped }
+                    return action
+                }
+                return branch
+            }
+            rule.otherwise = rule.otherwise.map { action in
+                var action = action
+                if let mapped = idMap[action.target] { action.target = mapped }
+                return action
+            }
+            return rule
+        }
+
+        return SpriteDesign(root: newRoot, variables: variables, rules: remappedRules, board: board)
+    }
+
+    // MARK: Layout extraction helpers
+
+    private struct ExtractedEntry {
+        var variableID: String
+        var label: String
+        var weight: DesignWeight
+        var maximum: Double
+        var containerColor: String?
+        var valueColor: String?
+        var barColor: String?
+        var hasSplitPercent: Bool
+        var oldContainerID: String?
+        var oldLabelID: String?
+        var oldValueID: String?
+        var oldPercentID: String?
+        var oldBarID: String?
+    }
+
+    private struct ExtractedLiteral {
+        var oldID: String
+        var name: String
+        var text: String
+    }
+
+    private struct ExtractedElements {
+        var icon: DesignNode?
+        var iconTrailing: Bool
+        var dots: [DesignNode]
+        var entries: [ExtractedEntry]
+        var literals: [ExtractedLiteral]
+        var fontDesign: FontDesign?
+    }
+
+    private func extractLayoutElements() -> ExtractedElements {
+        let allNodes = root.flattened
+        let icon = allNodes.first { $0.kind == .icon || $0.kind == .battery }
+        var iconTrailing = false
+        if let icon, root.kind == .row, root.children.count >= 2,
+           let last = root.children.last, last.find(icon.id) != nil,
+           root.children.first?.find(icon.id) == nil {
+            iconTrailing = true
+        }
+        let dots = allNodes.filter { $0.kind == .dot }
+        let fontDesign = root.style.fontDesign ?? allNodes.compactMap(\.style.fontDesign).first
+
+        // Collect ordered variable IDs shown in text, bar, or battery nodes (plus icon level if nothing else).
+        var orderedVarIDs: [String] = []
+        var seenVars: Set<String> = []
+        for node in allNodes where node.kind == .text || node.kind == .bar || node.kind == .battery {
+            for varID in node.referencedVariables where seenVars.insert(varID).inserted {
+                orderedVarIDs.append(varID)
+            }
+        }
+        if orderedVarIDs.isEmpty {
+            for node in allNodes where node.kind == .icon {
+                for varID in node.referencedVariables where seenVars.insert(varID).inserted {
+                    orderedVarIDs.append(varID)
+                }
+            }
+        }
+        if orderedVarIDs.isEmpty {
+            for variable in variables where seenVars.insert(variable.id).inserted {
+                orderedVarIDs.append(variable.id)
+            }
+        }
+
+        // Helper: find pure literal text of a node, excluding standalone "%" suffix nodes.
+        func pureLiteral(of node: DesignNode) -> String? {
+            guard node.kind == .text, node.referencedVariables.isEmpty else { return nil }
+            let joined = node.segments.compactMap { if case .literal(let s) = $0 { s } else { nil } }.joined()
+                .trimmingCharacters(in: .whitespaces)
+            guard !joined.isEmpty, joined != "%", node.name != "%" else { return nil }
+            return joined
+        }
+
+        func explicitColor(_ color: String) -> String? {
+            (color != "inherit" && color != "auto") ? color : nil
+        }
+
+        var entries: [ExtractedEntry] = []
+        for varID in orderedVarIDs {
+            let valueText = allNodes.first { $0.kind == .text && $0.referencedVariables.contains(varID) }
+            let barNode = allNodes.first { $0.kind == .bar && $0.variable == varID }
+            let primary = valueText ?? barNode
+
+            var oldPercentID: String?
+            var oldLabelID: String?
+            var labelText: String?
+            var oldContainerID: String?
+            var containerColor: String?
+
+            // Check for split "%" sibling inside a value wrapper row.
+            var searchAnchor = primary
+            if let valueText, let (parent, idx) = root.parent(of: valueText.id), parent.kind == .row {
+                if let percentSibling = parent.children.first(where: {
+                    $0.id != valueText.id && $0.kind == .text && ($0.name == "%" || $0.segments == [.literal("%")])
+                }) {
+                    oldPercentID = percentSibling.id
+                    searchAnchor = parent
+                } else if idx + 1 < parent.children.count, parent.children[idx + 1].segments == [.literal("%")] {
+                    oldPercentID = parent.children[idx + 1].id
+                    searchAnchor = parent
+                }
+            }
+
+            // Look for a sibling label node in the enclosing reading container (walking past an inner readout wrapper if needed).
+            if let anchor = searchAnchor, var (parent, _) = root.parent(of: anchor.id), parent.id != root.id {
+                while Set(parent.flattened.flatMap(\.referencedVariables)).isSubset(of: [varID]) {
+                    oldContainerID = parent.id
+                    if containerColor == nil { containerColor = explicitColor(parent.style.color) }
+                    if labelText == nil,
+                       let labelNode = parent.children.first(where: { $0.id != anchor.id && pureLiteral(of: $0) != nil })
+                        ?? parent.flattened.first(where: { $0.id != anchor.id && pureLiteral(of: $0) != nil }) {
+                        oldLabelID = labelNode.id
+                        labelText = pureLiteral(of: labelNode)
+                    }
+                    guard let (grandparent, _) = root.parent(of: parent.id),
+                          grandparent.id != root.id,
+                          Set(grandparent.flattened.flatMap(\.referencedVariables)).isSubset(of: [varID]) else { break }
+                    parent = grandparent
+                }
+            }
+            // If we didn't find a label in a reading wrapper, check literal prefix inside the value text itself.
+            if labelText == nil, let valueText {
+                let literalPrefix = valueText.segments.prefix(while: { $0.variableID == nil })
+                    .compactMap { if case .literal(let s) = $0 { s } else { nil } }.joined()
+                    .trimmingCharacters(in: .whitespaces)
+                if !literalPrefix.isEmpty, literalPrefix != "%" { labelText = literalPrefix }
+            }
+            // Final fallback: variable display name.
+            let finalLabel = labelText ?? variable(varID)?.name ?? varID
+
+            entries.append(ExtractedEntry(
+                variableID: varID,
+                label: finalLabel,
+                weight: valueText?.style.weight ?? .regular,
+                maximum: barNode?.style.maximum ?? 100,
+                containerColor: containerColor,
+                valueColor: valueText.flatMap { explicitColor($0.style.color) },
+                barColor: barNode.flatMap { explicitColor($0.style.color) },
+                hasSplitPercent: oldPercentID != nil,
+                oldContainerID: oldContainerID,
+                oldLabelID: oldLabelID,
+                oldValueID: valueText?.id,
+                oldPercentID: oldPercentID,
+                oldBarID: barNode?.id
+            ))
+        }
+
+        var literals: [ExtractedLiteral] = []
+        if entries.isEmpty {
+            for node in allNodes {
+                if let text = pureLiteral(of: node) {
+                    literals.append(ExtractedLiteral(oldID: node.id, name: node.name, text: text))
+                }
+            }
+        }
+
+        return ExtractedElements(icon: icon, iconTrailing: iconTrailing, dots: dots,
+                                 entries: entries, literals: literals, fontDesign: fontDesign)
     }
 }

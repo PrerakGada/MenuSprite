@@ -1,5 +1,6 @@
 import AIAccounts
 import AppKit
+import AppUpdates
 import SwiftUI
 import SystemMonitoring
 
@@ -66,6 +67,45 @@ enum NewcomerRenderHarness {
                                                          to: directory.appendingPathComponent("4-studio-\(first.name).png"))
                 studio.close()
             }
+
+            // Full revamped Open Window (NavigationSplitView sidebar + detail) across key pages.
+            let updates = AppUpdatesModel(updater: FakeAppUpdater(state: .idle, lastCheck: Date().addingTimeInterval(-600),
+                                                                  currentVersionDescription: "v0.6.3 (24)"))
+            let sharing = SpriteImportController(store: store)
+            let permissions = PermissionStore()
+            permissions.opened()
+            try? await Task.sleep(for: .milliseconds(300))
+
+            let shellSize = NSSize(width: 1240, height: 820)
+            @MainActor func renderShell(page: AppPage, filename: String, appearance: NSAppearance.Name = .darkAqua, content: some View) async {
+                let scheme: ColorScheme = appearance == .darkAqua ? .dark : .light
+                let shellModel = AppWindowModel()
+                shellModel.selectedPage = page
+                shellModel.islandEnabled = true
+                let pageHost = NSHostingView(rootView: content.environment(\.colorScheme, scheme))
+                pageHost.appearance = NSAppearance(named: appearance)
+                pageHost.sizingOptions = []
+                shellModel.activePageView = pageHost
+                let root = AppWindowRootView(model: shellModel, updates: updates, sharing: sharing)
+                    .environment(\.colorScheme, scheme)
+                    .frame(width: shellSize.width, height: shellSize.height)
+                await SpriteStudioRenderHarness.snapshot(root, appearance: appearance, size: shellSize,
+                                                         to: directory.appendingPathComponent(filename))
+            }
+
+            await renderShell(page: .sprites, filename: "5-window-menubar-dark.png", content: MonitoringView(store: store, sharing: sharing))
+            await renderShell(page: .sprites, filename: "5-window-menubar-light.png", appearance: .aqua, content: MonitoringView(store: store, sharing: sharing))
+            await renderShell(page: .discover, filename: "5-window-discover-dark.png", content: DiscoverView(store: store, sharing: sharing))
+            await renderShell(page: .power, filename: "5-window-power-dark.png", content: PowerView(store: power))
+            await renderShell(page: .ai, filename: "5-window-ai-dark.png", content: AIAccountsPageView(store: accounts))
+            await renderShell(page: .settings, filename: "5-window-settings-general-dark.png",
+                              content: SettingsPageView(power: power, permissionStore: permissions, updates: updates, accounts: accounts, initialTab: .general))
+            await renderShell(page: .settings, filename: "5-window-settings-permissions-dark.png",
+                              content: SettingsPageView(power: power, permissionStore: permissions, updates: updates, accounts: accounts, initialTab: .permissions))
+            await renderShell(page: .settings, filename: "5-window-settings-ai-dark.png",
+                              content: SettingsPageView(power: power, permissionStore: permissions, updates: updates, accounts: accounts, agentServerRunning: { true }, initialTab: .aiAndAgents))
+            permissions.closed()
+
             report.append("rendered → \(directory.path)")
             print(report.joined(separator: "\n"))
             exit(0)

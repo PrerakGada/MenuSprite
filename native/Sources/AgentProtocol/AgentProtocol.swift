@@ -11,6 +11,8 @@ public enum AgentProtocolVersion {
 
 public enum AgentOp: String, Codable, Sendable, CaseIterable {
     case hello, readings, list, get, validate, apply, remove, set, run, render, open, refresh, barrier, barriers
+    case exportBundle = "export"
+    case importBundle = "import"
 }
 
 public struct AgentRequest: Codable, Sendable {
@@ -64,6 +66,8 @@ public struct AgentFailure: Error, Codable, Sendable, Equatable, CustomStringCon
         case badRequest
         /// The app is not running and could not be started, or did not answer.
         case unavailable
+        /// The imported bundle runs shell commands or carries script files and requires explicit user trust.
+        case trustRequired
         case internalError
     }
     public var code: Code
@@ -413,4 +417,64 @@ public struct OpenResult: Codable, Sendable {
     public var opened: Bool
     public var message: String
     public init(opened: Bool, message: String) { self.opened = opened; self.message = message }
+}
+
+// MARK: - Shareable `.menusprite` Export & Import
+
+/// `export`: emits a portable `.menusprite` document (stripping local UUIDs and directories).
+public struct ExportArgs: Codable, Sendable {
+    public var sprite: String
+    public var summary: String?
+    public var author: String?
+    public var category: String?
+    public var tags: [String]?
+    public var version: String?
+    /// When true, captures the sprite's current values as static stand-in preview values.
+    public var withPreview: Bool?
+    public init(sprite: String, summary: String? = nil, author: String? = nil, category: String? = nil,
+                tags: [String]? = nil, version: String? = nil, withPreview: Bool? = nil) {
+        self.sprite = sprite; self.summary = summary; self.author = author; self.category = category
+        self.tags = tags; self.version = version; self.withPreview = withPreview
+    }
+}
+
+public struct ExportResult: Codable, Sendable {
+    public var bundle: JSONValue
+    public var filename: String
+    public var notes: [String]?
+    public init(bundle: JSONValue, filename: String, notes: [String]? = nil) {
+        self.bundle = bundle; self.filename = filename; self.notes = notes
+    }
+}
+
+/// `import`: validates, security-audits, and optionally installs a `.menusprite` bundle (sprite, pack, or profile).
+public struct ImportArgs: Codable, Sendable {
+    public var bundle: JSONValue
+    public var dryRun: Bool?
+    /// Must be true to install a bundle containing shell commands or embedded files.
+    public var trustCommands: Bool?
+    public init(bundle: JSONValue, dryRun: Bool? = nil, trustCommands: Bool? = nil) {
+        self.bundle = bundle; self.dryRun = dryRun; self.trustCommands = trustCommands
+    }
+}
+
+public struct ImportResult: Codable, Sendable {
+    public var kind: String
+    public var saved: Bool
+    /// True when the bundle contains executable commands/files and `trustCommands` was not set.
+    public var requiresTrust: Bool?
+    public var trustTier: Int
+    public var sprites: [SpriteSummary]
+    public var commands: [String]
+    public var files: [String]
+    public var warnings: [String]?
+    public var diagnostics: [SpecDiagnostic]
+    public var notes: [String]?
+    public init(kind: String, saved: Bool, requiresTrust: Bool? = nil, trustTier: Int, sprites: [SpriteSummary],
+                commands: [String] = [], files: [String] = [], warnings: [String]? = nil,
+                diagnostics: [SpecDiagnostic] = [], notes: [String]? = nil) {
+        self.kind = kind; self.saved = saved; self.requiresTrust = requiresTrust; self.trustTier = trustTier
+        self.sprites = sprites; self.commands = commands; self.files = files; self.warnings = warnings
+        self.diagnostics = diagnostics; self.notes = notes
+    }
 }

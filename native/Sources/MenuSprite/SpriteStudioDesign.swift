@@ -2,42 +2,29 @@ import SwiftUI
 import UniformTypeIdentifiers
 import SystemMonitoring
 
-/// The left half of the studio: the sprite as the menu bar draws it, enlarged and editable, the
-/// pieces it is built from, and the selected piece's settings.
+/// The left half of the Pro / Tree studio: the sprite as the menu bar draws it, enlarged and editable,
+/// the pieces it is built from, and the selected piece's settings.
 struct StudioDesignPane: View {
     @ObservedObject var model: StudioModel
     @ObservedObject var store: MonitoringStore
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Surface", selection: $model.showingBoard) {
-                Label("Menu bar", systemImage: "menubar.rectangle").tag(false)
-                Label("Board (opens on click)", systemImage: "rectangle.portrait.on.rectangle.portrait").tag(true)
-            }
-            .pickerStyle(.segmented).labelsHidden().frame(width: 360)
-            .padding(.top, 12).padding(.bottom, 2)
-            .accessibilityIdentifier("studio-surface")
-            if model.showingBoard {
-                StudioBoardPane(model: model, store: store)
-            } else {
-                menuBarDesign
-            }
-        }
-    }
-
-    private var menuBarDesign: some View {
-        VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("Menu bar").font(.headline)
-                    Text("Click a piece to select it · drag it onto another to move it · drop new pieces from below")
+                HStack(spacing: 8) {
+                    Text("Canvas").font(.headline)
+                    Text("Click a piece to select · drag onto another to arrange")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     Spacer()
-                    Picker("Bar", selection: $model.darkBar) {
-                        Image(systemName: "moon.fill").tag(true); Image(systemName: "sun.max.fill").tag(false)
-                    }.pickerStyle(.segmented).labelsHidden().frame(width: 74).help("Preview on a dark or a light menu bar")
-                    Slider(value: $model.zoom, in: 3...8).frame(width: 80).help("Zoom")
+                    Picker("Backdrop", selection: $model.backdrop) {
+                        ForEach(StudioBackdrop.allCases) { Text($0.title).tag($0) }
+                    }.pickerStyle(.segmented).labelsHidden().frame(width: 185).help("Preview on Dark, Light, or Wallpaper")
+                    Picker("Simulate", selection: $model.simulation) {
+                        ForEach(ValueSimulation.allCases) { Text($0.shortTitle).tag($0) }
+                    }.pickerStyle(.segmented).labelsHidden().frame(width: 225).help("Simulate live values to test rules")
+                    Slider(value: $model.zoom, in: 3...7).frame(width: 70).help("Zoom")
                 }
+                .controlSize(.small)
                 ScrollView(.horizontal) {
                     StudioCanvas(model: model, store: store).padding(.vertical, 4)
                 }
@@ -72,18 +59,16 @@ struct StudioCanvas: View {
 
     var body: some View {
         let height = NSStatusBar.system.thickness
-        let output = store.renderDesign(model.config, design: model.design, height: height)
+        let output = model.renderPreview(height: height)
         let zoom = model.zoom
-        let size = CGSize(width: (output?.size.width ?? 20) * zoom + Self.inset * 2, height: height * zoom + Self.inset * 2)
-        let placed = output?.placed ?? []
+        let size = CGSize(width: output.size.width * zoom + Self.inset * 2, height: height * zoom + Self.inset * 2)
+        let placed = output.placed
         ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: 10)
-                .fill(model.darkBar ? Color(white: 0.11) : Color(white: 0.92))
-            if let output {
-                Image(nsImage: Self.scaled(output.image, zoom: zoom, dark: model.darkBar))
-                    .offset(x: Self.inset, y: Self.inset)
-                    .accessibilityLabel(output.accessibilityText)
-            }
+            StudioBackdropFill(backdrop: model.backdrop, cornerRadius: 10)
+            Image(nsImage: Self.scaled(output.image, zoom: zoom, dark: model.backdrop.isDarkAppearance))
+                .interpolation(.high)
+                .offset(x: Self.inset, y: Self.inset)
+                .accessibilityLabel(output.accessibilityText)
             ForEach(placed.filter { $0.id != model.design.root.id }, id: \.id) { piece in
                 let rect = frame(piece.frame, zoom: zoom, height: height)
                 let selected = model.selection == piece.id
@@ -156,22 +141,10 @@ struct StudioCanvas: View {
             .offset(x: line.minX, y: line.minY).allowsHitTesting(false)
     }
 
-    /// The menu-bar image enlarged as vectors (it is drawn again at the larger size, not stretched),
+    /// The menu-bar image rasterized crisply at Retina resolution (2×/3× backing pixels) from vectors,
     /// tinted the way the menu bar tints a template image.
     static func scaled(_ image: NSImage, zoom: CGFloat, dark: Bool) -> NSImage {
-        let size = NSSize(width: image.size.width * zoom, height: image.size.height * zoom)
-        let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)!
-        return NSImage(size: size, flipped: false) { rect in
-            appearance.performAsCurrentDrawingAppearance {
-                NSGraphicsContext.current?.cgContext.scaleBy(x: zoom, y: zoom)
-                image.draw(in: NSRect(origin: .zero, size: image.size))
-                if image.isTemplate {
-                    NSGraphicsContext.current?.cgContext.scaleBy(x: 1 / zoom, y: 1 / zoom)
-                    (dark ? NSColor.white : NSColor.black).set(); rect.fill(using: .sourceAtop)
-                }
-            }
-            return true
-        }
+        DesignRenderer.retinaImage(from: image, zoom: zoom, dark: dark)
     }
 }
 
@@ -232,6 +205,8 @@ struct StudioPalette: View {
             return node
         case "battery":
             return DesignNode(kind: .battery, name: "Battery", variable: model.design.variables.first { $0.readingID == "battery.charge" }?.id)
+        case "dot":
+            return DesignNode.dot(size: 6, color: "green", name: "Dot")
         default:
             guard kind.hasPrefix("value:") else { return nil }
             var node = DesignNode.text([.value(String(kind.dropFirst(6)))], size: 12, name: "Value")
@@ -256,6 +231,7 @@ struct StudioPalette: View {
                 .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
             tile("icon", "Icon", "star")
             tile("bar", "Level bar", "chart.bar.fill")
+            tile("dot", "Dot", "circle.fill")
             tile("battery", "Battery", "battery.75percent")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -369,7 +345,7 @@ private struct OutlineRow: View {
     private var icon: String {
         switch node.kind {
         case .row: "rectangle.split.3x1"; case .column: "rectangle.split.1x2"; case .text: node.referencedVariables.isEmpty ? "textformat" : "number"
-        case .icon: "star"; case .bar: "chart.bar.fill"; case .battery: "battery.75percent"
+        case .icon: "star"; case .bar: "chart.bar.fill"; case .battery: "battery.75percent"; case .dot: "circle.fill"
         }
     }
 }
@@ -447,6 +423,14 @@ struct NodeInspector: View {
                     ForEach(model.design.variables) { Text($0.name).tag(String?.some($0.id)) }
                 }.labelsHidden()
                 if node.kind == .bar {
+                    InspectorField("Style") {
+                        Picker("Style", selection: Binding(
+                            get: { model.design.node(node.id)?.style.effectiveBarStyle ?? .vertical },
+                            set: { style in model.edit { $0.root.update(node.id) { $0.style.barStyle = style } } }
+                        )) {
+                            ForEach(BarStyle.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 260)
+                    }
                     InspectorField("Full at") {
                         TextField("100", value: positiveMaximumBinding(node.id), format: .number)
                             .textFieldStyle(.roundedBorder).frame(width: 74)
@@ -455,7 +439,7 @@ struct NodeInspector: View {
                     Toggle("Charge drawn inside the battery", isOn: model.node(node.id, \.style.chargeInside, fallback: true))
                 }
             }
-        case .row, .column:
+        case .row, .column, .dot:
             EmptyView()
         }
     }
@@ -466,11 +450,11 @@ struct NodeInspector: View {
                 InspectorField("Colour") {
                     ColorChoice(value: model.node(node.id, \.style.color, fallback: "inherit"), allowInherit: node.id != model.design.root.id)
                 }
-                if node.kind == .text || node.kind == .icon || node.kind == .bar {
+                if node.kind == .text || node.kind == .icon || node.kind == .bar || node.kind == .dot {
                     let size = sizeBinding(node)
                     InspectorField(node.kind == .text ? "Size" : (node.kind == .bar ? "Width" : "Size")) {
                         HStack {
-                            Slider(value: size, in: node.kind == .bar ? 3...20 : 6...22, step: 0.5).frame(width: 150)
+                            Slider(value: size, in: node.kind == .dot ? 3...14 : (node.kind == .bar ? 3...40 : 6...22), step: 0.5).frame(width: 150)
                             Text(String(format: "%.1f pt", size.wrappedValue)).monospacedDigit().frame(width: 50, alignment: .trailing)
                         }
                     }
@@ -481,8 +465,29 @@ struct NodeInspector: View {
                             ForEach(DesignWeight.allCases, id: \.self) { Text($0.title).tag($0) }
                         }.labelsHidden().frame(width: 150)
                     }
+                    InspectorField("Font design") {
+                        Picker("Font design", selection: Binding<FontDesign?>(
+                            get: { model.design.node(node.id)?.style.fontDesign },
+                            set: { design in model.edit { $0.root.update(node.id) { $0.style.fontDesign = design } } }
+                        )) {
+                            Text("Inherit").tag(FontDesign?.none)
+                            ForEach(FontDesign.allCases, id: \.self) { Text($0.title).tag(FontDesign?.some($0)) }
+                        }.labelsHidden().frame(width: 150)
+                    }
                     Toggle("Fixed-width digits", isOn: model.node(node.id, \.style.tabular, fallback: true))
                     Toggle("Shrink to fit (small labels)", isOn: model.node(node.id, \.style.shrinkToFit, fallback: false))
+                }
+                if node.kind.isContainer || node.kind == .text {
+                    InspectorField("Background capsule") {
+                        Picker("Background", selection: Binding<String>(
+                            get: { model.design.node(node.id)?.style.background ?? "none" },
+                            set: { value in model.edit { $0.root.update(node.id) { $0.style.background = value == "none" ? nil : value } } }
+                        )) {
+                            Text("None").tag("none")
+                            Text("Pill").tag("pill")
+                            Text("Tinted").tag("tinted")
+                        }.pickerStyle(.segmented).labelsHidden().frame(width: 185)
+                    }
                 }
                 if !node.kind.isContainer {
                     InspectorField("Align") {
@@ -506,7 +511,12 @@ struct NodeInspector: View {
         }
     }
     private func sizeBinding(_ node: DesignNode) -> Binding<Double> {
-        let fallback: Double = node.kind == .icon ? 14 : (node.kind == .bar ? 9 : 12)
+        let fallback: Double = switch node.kind {
+        case .icon: 14
+        case .bar: node.style.effectiveBarStyle == .vertical ? 9 : (node.style.effectiveBarStyle == .ring ? 15 : 28)
+        case .dot: 6
+        default: 12
+        }
         return Binding(get: { model.design.node(node.id)?.style.size ?? fallback },
                        set: { value in model.edit(coalesce: true) { $0.root.update(node.id) { $0.style.size = value } } })
     }
@@ -762,5 +772,802 @@ private struct QuickEdit: View {
                 for icon in design.root.flattened where icon.kind == .icon { design.delete(icon.id) }
             }
         }
+    }
+}
+
+// MARK: - Guided Design Tab (Zero-Jargon, 2-Column)
+
+/// Default Studio tab: 1-click Layout Switcher, inline Data & Formatting (no split-brain),
+/// Typography / Pill / Gauge Style / Icon controls, Smart Color Rules, and When Clicked picker.
+struct StudioSimpleDesignPane: View {
+    @ObservedObject var model: StudioModel
+    @ObservedObject var store: MonitoringStore
+
+    @State private var pickingReading = false
+    @State private var thresholdWarn: Double = 60
+    @State private var thresholdAlert: Double = 85
+    @State private var customBgColor: String = "blue"
+
+    private static let thresholdRuleName = "Threshold alert"
+
+    var body: some View {
+        ScrollView {
+            HStack(alignment: .top, spacing: 16) {
+                // Left column: Layout + Data & Formatting + Icon
+                VStack(alignment: .leading, spacing: 14) {
+                    layoutSwitcherCard
+                    dataAndFormattingCard
+                    iconCard
+                }
+                .frame(maxWidth: .infinity)
+
+                // Right column: Typography/Surface/Bar + Smart Color Rules + When Clicked
+                VStack(alignment: .leading, spacing: 14) {
+                    typographyAndSurfaceCard
+                    smartColorRulesCard
+                    whenClickedCard
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .padding(18)
+        }
+        .controlSize(.small)
+        .sheet(isPresented: $pickingReading) {
+            InlineReadingPickerSheet(model: model, store: store)
+        }
+        .onAppear { syncThresholdState() }
+        .onChange(of: model.config.id) { _, _ in syncThresholdState() }
+    }
+
+    // MARK: Left Column Cards
+
+    private var layoutSwitcherCard: some View {
+        let activeLayout = model.design.inferredQuickLayout
+        return designCard("Layout", subtitle: "1-click switch · keeps your data & rules") {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                ForEach(SpriteQuickLayout.allCases) { layout in
+                    let active = activeLayout == layout
+                    Button {
+                        model.selection = nil
+                        model.edit { $0.convertLayout(to: layout) }
+                    } label: {
+                        VStack(spacing: 5) {
+                            Image(systemName: layout.symbol)
+                                .font(.system(size: 14, weight: active ? .semibold : .regular))
+                                .foregroundStyle(active ? Color.accentColor : .secondary)
+                            Text(layout.title)
+                                .font(.system(size: 11, weight: active ? .semibold : .medium))
+                                .foregroundStyle(active ? .primary : .secondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8)
+                                .fill(active ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.04))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(active ? Color.accentColor.opacity(0.65) : Color.primary.opacity(0.08), lineWidth: active ? 1.5 : 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private var dataAndFormattingCard: some View {
+        let variables = model.design.variables
+        let labels = editableLabelNodes
+        return designCard("Data & Formatting", accessory: {
+            Menu {
+                Button { pickingReading = true } label: { Label("Add System Reading…", systemImage: "gauge.with.dots.needle.50percent") }
+                Button {
+                    _ = model.addVariable(SpriteVariable(id: "cmd", name: "Command",
+                                                         source: .command(CommandSource(command: "date +%H:%M"))))
+                } label: { Label("Add Shell Command", systemImage: "terminal") }
+            } label: {
+                Label("Add", systemImage: "plus")
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+        }) {
+            if variables.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("This sprite shows fixed text right now. Bind a live system reading or shell command to make it dynamic.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        Button { pickingReading = true } label: {
+                            Label("Add System Reading…", systemImage: "plus.circle")
+                        }
+                        Button {
+                            _ = model.addVariable(SpriteVariable(id: "cmd", name: "Command",
+                                                                 source: .command(CommandSource(command: "date +%H:%M"))))
+                        } label: {
+                            Label("Add Shell Command", systemImage: "terminal")
+                        }
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(variables) { variable in
+                        variableRow(variable)
+                        if variable.id != variables.last?.id { Divider() }
+                    }
+                }
+            }
+
+            if !labels.isEmpty {
+                Divider().padding(.vertical, 2)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(labels.count == 1 ? "Label" : "Labels")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    ForEach(labels) { label in
+                        HStack(spacing: 8) {
+                            TextField("Label", text: Binding(
+                                get: { TextTemplate.string(model.design.node(label.id)?.segments ?? []) },
+                                set: { text in model.edit(coalesce: true) { $0.root.update(label.id) { $0.segments = [.literal(text)] } } }
+                            ))
+                            .textFieldStyle(.roundedBorder)
+                            .frame(maxWidth: 180)
+                            Button {
+                                model.edit { $0.delete(label.id) }
+                            } label: {
+                                Image(systemName: "minus.circle").foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Hide this label")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func variableRow(_ variable: SpriteVariable) -> some View {
+        switch variable.source {
+        case .reading(let metricID):
+            let current = store.metric(metricID)
+            let groups = Dictionary(grouping: store.catalog.filter { !$0.advanced }, by: \.group)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Menu {
+                        ForEach(MetricGroup.allCases, id: \.self) { group in
+                            if let metrics = groups[group], !metrics.isEmpty {
+                                Menu(group.rawValue) {
+                                    ForEach(metrics, id: \.id) { metric in
+                                        Button(metric.name) {
+                                            model.edit { design in
+                                                if let idx = design.variables.firstIndex(where: { $0.id == variable.id }) {
+                                                    design.variables[idx].source = .reading(metric: metric.id)
+                                                    design.variables[idx].name = metric.name
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: current.group.icon).foregroundStyle(Color.accentColor)
+                            Text(current.name).lineLimit(1)
+                            Spacer(minLength: 4)
+                            Image(systemName: "chevron.up.chevron.down").font(.system(size: 9)).foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(Color(nsColor: .textBackgroundColor).opacity(0.75), in: RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.10)))
+                    }
+                    .menuStyle(.borderlessButton)
+
+                    Text(store.designValues(model.design).formatted(variable))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .frame(minWidth: 42, alignment: .trailing)
+                }
+
+                HStack(spacing: 12) {
+                    Toggle("Unit", isOn: model.variable(variable.id, \.format.showUnit, fallback: true))
+                    if current.unit == .celsius {
+                        Toggle("°F", isOn: model.variable(variable.id, \.format.fahrenheit, fallback: false))
+                    } else if current.unit == .bytesPerSecond {
+                        Toggle("Bits", isOn: model.variable(variable.id, \.format.bits, fallback: false))
+                    }
+                    Spacer()
+                    if current.unit != .text {
+                        Text("Decimals").font(.caption).foregroundStyle(.secondary)
+                        Picker("Decimals", selection: model.variable(variable.id, \.format.decimals, fallback: 0)) {
+                            Text("0").tag(0); Text("1").tag(1); Text("2").tag(2)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 90)
+                    }
+                }
+            }
+
+        case .command(let cmd):
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "terminal").foregroundStyle(Color.accentColor)
+                    Text(variable.name).font(.callout.weight(.medium))
+                    Spacer()
+                    Button("Run") { Task { await store.commands.run(cmd) } }
+                    Button("Edit Script →") { model.activeTab = .tree }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(Color.accentColor)
+                }
+                Text(cmd.command)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .padding(6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(nsColor: .textBackgroundColor).opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
+            }
+
+        case .constant(let text):
+            HStack(spacing: 8) {
+                Image(systemName: "textformat").foregroundStyle(.secondary)
+                TextField("Text", text: Binding(
+                    get: { text },
+                    set: { newText in
+                        model.edit(coalesce: true) { design in
+                            if let idx = design.variables.firstIndex(where: { $0.id == variable.id }) {
+                                design.variables[idx].source = .constant(text: newText)
+                            }
+                        }
+                    }
+                ))
+                .textFieldStyle(.roundedBorder)
+            }
+        }
+    }
+
+    private var iconCard: some View {
+        let icons = model.design.root.flattened.filter { $0.kind == .icon }
+        let hasIcon = !icons.isEmpty
+        return designCard("Icon") {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Toggle("Show icon in menu bar", isOn: Binding(
+                        get: { hasIcon },
+                        set: { show in setLeadingIcon(show) }
+                    ))
+                    Spacer()
+                    if let first = icons.first, model.design.root.kind == .row, model.design.root.children.count >= 2 {
+                        let trailing = model.design.root.children.last?.find(first.id) != nil
+                        Picker("Position", selection: Binding(
+                            get: { trailing },
+                            set: { putTrailing in moveIcon(first.id, trailing: putTrailing) }
+                        )) {
+                            Text("Left").tag(false)
+                            Text("Right").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 110)
+                    }
+                }
+                if let icon = icons.first {
+                    SymbolField(placeholder: "SF Symbol", symbol: model.node(icon.id, \.symbol, fallback: model.config.symbol), allowEmpty: false)
+                }
+            }
+        }
+    }
+
+    // MARK: Right Column Cards
+
+    private var typographyAndSurfaceCard: some View {
+        let rootStyle = model.design.root.style
+        let barNodes = model.design.root.flattened.filter { $0.kind == .bar }
+        let bgMode: String = {
+            guard let bg = rootStyle.background?.lowercased(), !bg.isEmpty, bg != "none" else { return "none" }
+            if bg == "pill" || bg == "tinted" { return bg }
+            return "color"
+        }()
+
+        return designCard("Typography, Pill & Style") {
+            VStack(alignment: .leading, spacing: 10) {
+                InspectorField("Font Design") {
+                    Picker("Font Design", selection: Binding<FontDesign>(
+                        get: { model.design.root.style.effectiveFontDesign },
+                        set: { fontDesign in setSpriteFontDesign(fontDesign) }
+                    )) {
+                        ForEach(FontDesign.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
+
+                HStack(spacing: 12) {
+                    InspectorField("Text Size") {
+                        HStack(spacing: 6) {
+                            Button { resizeAll(-1) } label: { Label("Smaller", systemImage: "textformat.size.smaller") }
+                            Button { resizeAll(1) } label: { Label("Larger", systemImage: "textformat.size.larger") }
+                        }
+                    }
+                    Spacer()
+                    InspectorField("Value Weight") {
+                        Picker("Weight", selection: Binding<DesignWeight>(
+                            get: { primaryValueWeight },
+                            set: { weight in setValueWeight(weight) }
+                        )) {
+                            ForEach([DesignWeight.regular, .medium, .semibold, .bold], id: \.self) { Text($0.title).tag($0) }
+                        }
+                        .labelsHidden()
+                        .frame(width: 105)
+                    }
+                }
+
+                Divider()
+
+                InspectorField("Background Capsule") {
+                    Picker("Background", selection: Binding<String>(
+                        get: { bgMode },
+                        set: { mode in setRootBackground(mode) }
+                    )) {
+                        Text("None").tag("none")
+                        Text("Pill").tag("pill")
+                        Text("Tinted").tag("tinted")
+                        Text("Color").tag("color")
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
+
+                if bgMode == "color" {
+                    ColorChoice(value: Binding(
+                        get: { model.design.root.style.background ?? customBgColor },
+                        set: { color in
+                            customBgColor = color
+                            model.edit { $0.root.style.background = color }
+                        }
+                    ), allowInherit: false)
+                }
+
+                if bgMode != "none" {
+                    HStack(spacing: 8) {
+                        Toggle("Full capsule", isOn: Binding(
+                            get: { model.design.root.style.cornerRadius == nil },
+                            set: { full in model.edit { $0.root.style.cornerRadius = full ? nil : 5 } }
+                        ))
+                        if let radius = model.design.root.style.cornerRadius {
+                            Slider(value: Binding(
+                                get: { radius },
+                                set: { r in model.edit(coalesce: true) { $0.root.style.cornerRadius = r } }
+                            ), in: 0...11, step: 0.5)
+                            Text("\(String(format: "%.1f", radius)) pt").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                if !barNodes.isEmpty {
+                    Divider()
+                    InspectorField("Gauge / Bar Style") {
+                        Picker("Bar Style", selection: Binding<BarStyle>(
+                            get: { barNodes.first?.style.effectiveBarStyle ?? .vertical },
+                            set: { style in setAllBarsStyle(style) }
+                        )) {
+                            ForEach(BarStyle.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
+                }
+            }
+        }
+    }
+
+    private var smartColorRulesCard: some View {
+        let primaryVar = model.design.variables.first
+        let hasThreshold = model.design.rules.contains { $0.name == Self.thresholdRuleName }
+
+        return designCard("Smart Color Rules", accessory: {
+            if !model.design.rules.isEmpty {
+                Button("\(model.design.rules.count) rule\(model.design.rules.count == 1 ? "" : "s") · Pro →") {
+                    model.activeTab = .tree
+                }
+                .buttonStyle(.borderless)
+                .font(.caption)
+                .foregroundStyle(Color.accentColor)
+            }
+        }) {
+            VStack(alignment: .leading, spacing: 10) {
+                InspectorField("Base Color") {
+                    ColorChoice(value: model.node(model.design.root.id, \.style.color, fallback: "auto"), allowInherit: false)
+                }
+
+                if let primaryVar {
+                    Divider()
+                    Toggle("Auto-color by threshold (\(primaryVar.name))", isOn: Binding(
+                        get: { hasThreshold },
+                        set: { enabled in toggleThresholdRule(enabled, variableID: primaryVar.id) }
+                    ))
+
+                    if hasThreshold {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                Circle().fill(Color.orange).frame(width: 8, height: 8)
+                                Text("Warning ≥").font(.caption).foregroundStyle(.secondary).frame(width: 68, alignment: .leading)
+                                Slider(value: $thresholdWarn, in: 10...95, step: 5)
+                                    .onChange(of: thresholdWarn) { _, _ in
+                                        if thresholdAlert <= thresholdWarn { thresholdAlert = min(100, thresholdWarn + 5) }
+                                        applyThresholdRule(variableID: primaryVar.id)
+                                    }
+                                Text("\(Int(thresholdWarn))").font(.caption.monospacedDigit()).frame(width: 28, alignment: .trailing)
+                            }
+                            HStack(spacing: 8) {
+                                Circle().fill(Color.red).frame(width: 8, height: 8)
+                                Text("Alert ≥").font(.caption).foregroundStyle(.secondary).frame(width: 68, alignment: .leading)
+                                Slider(value: $thresholdAlert, in: 15...100, step: 5)
+                                    .onChange(of: thresholdAlert) { _, _ in
+                                        if thresholdWarn >= thresholdAlert { thresholdWarn = max(5, thresholdAlert - 5) }
+                                        applyThresholdRule(variableID: primaryVar.id)
+                                    }
+                                Text("\(Int(thresholdAlert))").font(.caption.monospacedDigit()).frame(width: 28, alignment: .trailing)
+                            }
+                            Text("Tip: Use Simulate (20% / 75% / 95%) above to preview colors live.")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+
+                    // Contextual 1-click smart presets
+                    FlowLayout(spacing: 6) {
+                        Button("60 / 85% Load") {
+                            thresholdWarn = 60; thresholdAlert = 85
+                            applyThresholdRule(variableID: primaryVar.id)
+                        }
+                        if primaryVar.readingID?.hasPrefix("memory.") == true {
+                            Button("Memory Pressure") { applyMemoryPressureRule() }
+                        }
+                        if let rid = primaryVar.readingID, store.metric(rid).unit == .celsius {
+                            Button("Thermal 65°/85°") {
+                                thresholdWarn = 65; thresholdAlert = 85
+                                applyThresholdRule(variableID: primaryVar.id)
+                            }
+                        }
+                        if let rid = primaryVar.readingID, store.metric(rid).group == .ai, store.metric(rid).unit == .percent {
+                            Button("AI Usage Pace") { applyAIPaceRule(variableID: primaryVar.id) }
+                        }
+                        if !model.design.rules.isEmpty {
+                            Button("Clear Rules", role: .destructive) {
+                                model.edit { $0.rules = [] }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var whenClickedCard: some View {
+        let board = model.design.board
+        let blockCount = board.map { max(0, $0.root.flattened.count - 1) } ?? 0
+        return designCard("When Clicked") {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: board == nil ? "macwindow" : "rectangle.portrait.on.rectangle.portrait")
+                        .foregroundStyle(Color.accentColor)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(board == nil ? "Classic MenuSprite Panel" : "Custom Click Board (\(blockCount) blocks)")
+                            .font(.callout.weight(.medium))
+                        Text(board == nil
+                             ? "Opens MenuSprite's built-in interactive panel for these readings."
+                             : "Opens your custom layout with charts, gauges, stats, and actions.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+                HStack(spacing: 8) {
+                    if board != nil {
+                        Button("Use Classic Panel") {
+                            model.edit { $0.board = nil }
+                            model.boardSelection = nil
+                        }
+                    } else {
+                        Button("Create Dashboard Board") {
+                            model.edit { $0.board = BoardStarterTemplate.metricDashboard.make(for: model.config, store: store) }
+                        }
+                    }
+                    Spacer()
+                    Button {
+                        model.activeTab = .board
+                    } label: {
+                        Label("Customize Board →", systemImage: "rectangle.portrait.on.rectangle.portrait")
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Card Chrome & Helpers
+
+    private func designCard<Content: View, Accessory: View>(
+        _ title: String,
+        subtitle: String? = nil,
+        @ViewBuilder accessory: () -> Accessory,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .textCase(.uppercase)
+                    .foregroundStyle(.secondary)
+                if let subtitle {
+                    Text(subtitle).font(.caption2).foregroundStyle(.tertiary)
+                }
+                Spacer()
+                accessory()
+            }
+            content()
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.65), in: RoundedRectangle(cornerRadius: 11))
+        .overlay(RoundedRectangle(cornerRadius: 11).stroke(Color.primary.opacity(0.08)))
+    }
+
+    private func designCard<Content: View>(
+        _ title: String,
+        subtitle: String? = nil,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        designCard(title, subtitle: subtitle, accessory: { EmptyView() }, content: content)
+    }
+
+    private var editableLabelNodes: [DesignNode] {
+        model.design.root.flattened.filter {
+            $0.kind == .text && $0.referencedVariables.isEmpty
+                && $0.name != "%"
+                && !TextTemplate.string($0.segments).trimmingCharacters(in: .whitespaces).isEmpty
+                && TextTemplate.string($0.segments).trimmingCharacters(in: .whitespaces) != "%"
+        }
+    }
+
+    private var primaryValueWeight: DesignWeight {
+        model.design.root.flattened.first { $0.kind == .text && !$0.referencedVariables.isEmpty }?.style.weight ?? .regular
+    }
+
+    private func setSpriteFontDesign(_ fontDesign: FontDesign) {
+        model.edit { design in
+            design.root.style.fontDesign = fontDesign
+            func clearOverrides(_ node: inout DesignNode, isRoot: Bool) {
+                if !isRoot { node.style.fontDesign = nil }
+                for idx in node.children.indices { clearOverrides(&node.children[idx], isRoot: false) }
+            }
+            clearOverrides(&design.root, isRoot: true)
+        }
+    }
+
+    private func setValueWeight(_ weight: DesignWeight) {
+        model.edit { design in
+            func walk(_ node: inout DesignNode) {
+                if node.kind == .text, !node.referencedVariables.isEmpty || node.name == "%" {
+                    node.style.weight = weight
+                }
+                for idx in node.children.indices { walk(&node.children[idx]) }
+            }
+            walk(&design.root)
+        }
+    }
+
+    private func resizeAll(_ delta: Double) {
+        model.edit { design in
+            func walk(_ node: inout DesignNode) {
+                if node.kind == .text || node.kind == .icon {
+                    node.style.size = min(22, max(6, (node.style.size ?? (node.kind == .icon ? 14 : 12)) + delta))
+                } else if node.kind == .bar {
+                    let maxBar: Double = node.style.effectiveBarStyle == .horizontal || node.style.effectiveBarStyle == .segmented ? 60 : 20
+                    let fallback: Double = node.style.effectiveBarStyle == .ring ? 15 : (node.style.effectiveBarStyle == .vertical ? 9 : 28)
+                    node.style.size = min(maxBar, max(4, (node.style.size ?? fallback) + delta))
+                } else if node.kind == .dot {
+                    node.style.size = min(14, max(3, (node.style.size ?? 6) + delta))
+                }
+                for idx in node.children.indices { walk(&node.children[idx]) }
+            }
+            walk(&design.root)
+        }
+    }
+
+    private func setRootBackground(_ mode: String) {
+        model.edit { design in
+            switch mode {
+            case "none":
+                design.root.style.background = nil
+                design.root.style.cornerRadius = nil
+                if design.root.style.padding >= DesignOpticalDefaults.pillPadding { design.root.style.padding = 3 }
+            case "pill":
+                design.root.style.background = "pill"
+                design.root.style.padding = max(design.root.style.padding, DesignOpticalDefaults.pillPadding)
+            case "tinted":
+                design.root.style.background = "tinted"
+                design.root.style.padding = max(design.root.style.padding, DesignOpticalDefaults.pillPadding)
+            default:
+                design.root.style.background = customBgColor
+                design.root.style.padding = max(design.root.style.padding, DesignOpticalDefaults.pillPadding)
+            }
+        }
+    }
+
+    private func setAllBarsStyle(_ style: BarStyle) {
+        model.edit { design in
+            func walk(_ node: inout DesignNode) {
+                if node.kind == .bar {
+                    node.style.barStyle = style
+                    switch style {
+                    case .vertical: node.style.size = 9
+                    case .horizontal: node.style.size = 28
+                    case .segmented: node.style.size = 26
+                    case .ring: node.style.size = 15
+                    }
+                }
+                for idx in node.children.indices { walk(&node.children[idx]) }
+            }
+            walk(&design.root)
+        }
+    }
+
+    private func setLeadingIcon(_ show: Bool) {
+        model.edit { design in
+            if show {
+                var icon = DesignNode(kind: .icon, name: "Icon", symbol: model.config.symbol)
+                icon.style.size = 14
+                if design.root.kind == .row { design.root.children.insert(icon, at: 0) }
+                else { design.insert(icon, at: .left, of: design.root.id) }
+            } else {
+                for icon in design.root.flattened where icon.kind == .icon { design.delete(icon.id) }
+            }
+        }
+    }
+
+    private func moveIcon(_ iconID: String, trailing: Bool) {
+        model.edit { design in
+            guard design.root.kind == .row,
+                  let idx = design.root.children.firstIndex(where: { $0.find(iconID) != nil }) else { return }
+            let moved = design.root.children.remove(at: idx)
+            if trailing { design.root.children.append(moved) }
+            else { design.root.children.insert(moved, at: 0) }
+        }
+    }
+
+    private func primaryRuleTarget(in design: SpriteDesign) -> String {
+        if let bar = design.root.flattened.first(where: { $0.kind == .bar }) { return bar.id }
+        if let dot = design.root.flattened.first(where: { $0.kind == .dot }) { return dot.id }
+        if let val = design.root.flattened.first(where: { $0.kind == .text && !$0.referencedVariables.isEmpty }) { return val.id }
+        return design.root.id
+    }
+
+    private func syncThresholdState() {
+        guard let rule = model.design.rules.first(where: { $0.name == Self.thresholdRuleName }) else { return }
+        if rule.branches.count >= 2,
+           let high = Double(rule.branches[0].conditions.first?.operand ?? ""),
+           let mid = Double(rule.branches[1].conditions.first?.operand ?? "") {
+            thresholdAlert = high
+            thresholdWarn = mid
+        }
+    }
+
+    private func toggleThresholdRule(_ enabled: Bool, variableID: String) {
+        if enabled {
+            applyThresholdRule(variableID: variableID)
+        } else {
+            model.edit { $0.rules.removeAll { $0.name == Self.thresholdRuleName } }
+        }
+    }
+
+    private func applyThresholdRule(variableID: String) {
+        model.edit { design in
+            let target = primaryRuleTarget(in: design)
+            let rule = SpriteRule(
+                name: Self.thresholdRuleName,
+                branches: [
+                    RuleBranch(conditions: [RuleCondition(variable: variableID, comparison: .atLeast, operand: "\(Int(thresholdAlert))")],
+                               actions: [RuleAction(kind: .color, target: target, value: "red")]),
+                    RuleBranch(conditions: [RuleCondition(variable: variableID, comparison: .atLeast, operand: "\(Int(thresholdWarn))")],
+                               actions: [RuleAction(kind: .color, target: target, value: "orange")])
+                ],
+                otherwise: [RuleAction(kind: .color, target: target, value: "green")]
+            )
+            if let idx = design.rules.firstIndex(where: { $0.name == Self.thresholdRuleName }) {
+                design.rules[idx] = rule
+            } else {
+                design.rules.append(rule)
+            }
+        }
+    }
+
+    private func applyMemoryPressureRule() {
+        model.edit { design in
+            let target = design.root.flattened.first(where: { $0.name == "Label" })?.id ?? primaryRuleTarget(in: design)
+            let pressureID: String
+            if let existing = design.variables.first(where: { $0.readingID == "memory.pressure" }) {
+                pressureID = existing.id
+            } else {
+                pressureID = design.freshVariableID("pressure")
+                design.variables.append(SpriteVariable(id: pressureID, name: "Memory pressure", source: .reading(metric: "memory.pressure")))
+            }
+            design.rules.removeAll { $0.name == "Memory pressure" || $0.name == Self.thresholdRuleName }
+            design.rules.append(SpriteRule(
+                name: "Memory pressure",
+                branches: [
+                    RuleBranch(conditions: [RuleCondition(variable: pressureID, comparison: .equals, operand: "Critical")],
+                               actions: [RuleAction(kind: .color, target: target, value: "red")]),
+                    RuleBranch(conditions: [RuleCondition(variable: pressureID, comparison: .equals, operand: "Warning")],
+                               actions: [RuleAction(kind: .color, target: target, value: "yellow")]),
+                    RuleBranch(conditions: [RuleCondition(variable: pressureID, comparison: .equals, operand: "Normal")],
+                               actions: [RuleAction(kind: .color, target: target, value: "green")])
+                ]
+            ))
+        }
+    }
+
+    private func applyAIPaceRule(variableID: String) {
+        model.edit { design in
+            let target = design.root.flattened.first(where: { $0.name == "%" })?.id ?? primaryRuleTarget(in: design)
+            design.rules.removeAll { $0.name == "AI usage pace" || $0.name == Self.thresholdRuleName }
+            design.rules.append(SpriteRule(
+                name: "AI usage pace",
+                branches: [
+                    RuleBranch(conditions: [RuleCondition(variable: variableID, aspect: .pace, comparison: .equals, operand: "over")],
+                               actions: [RuleAction(kind: .color, target: target, value: "red")]),
+                    RuleBranch(conditions: [RuleCondition(variable: variableID, aspect: .pace, comparison: .equals, operand: "ahead")],
+                               actions: [RuleAction(kind: .color, target: target, value: "yellow")]),
+                    RuleBranch(conditions: [RuleCondition(variable: variableID, aspect: .pace, comparison: .equals, operand: "on track")],
+                               actions: [RuleAction(kind: .color, target: target, value: "green")])
+                ],
+                otherwise: [RuleAction(kind: .color, target: target, value: "gray")]
+            ))
+        }
+    }
+}
+
+/// Inline reading picker sheet opened directly from the Design tab's Data & Formatting card.
+private struct InlineReadingPickerSheet: View {
+    @ObservedObject var model: StudioModel
+    @ObservedObject var store: MonitoringStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+    @State private var open: Set<MetricGroup> = [.cpu, .memory]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Add a System Reading").font(.headline)
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            HStack(spacing: 4) {
+                TextField("Search readings", text: $search).textFieldStyle(.roundedBorder)
+                if !search.isEmpty {
+                    Button { search = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                        .buttonStyle(.plain)
+                }
+            }
+            Text("Adds the reading to this sprite and displays it in your current layout.")
+                .font(.caption).foregroundStyle(.secondary)
+            ReadingGroupList(store: store, search: search, expanded: $open) { metric in
+                let used = model.design.variables.contains { $0.readingID == metric.id }
+                Button {
+                    model.addReading(metric)
+                } label: {
+                    Image(systemName: used ? "checkmark.circle.fill" : "plus.circle")
+                }
+                .buttonStyle(.borderless)
+                .help(used ? "Already shown · add again" : "Add this reading")
+            }
+            .padding(.horizontal, -16)
+        }
+        .padding(18)
+        .frame(width: 520, height: 540)
     }
 }

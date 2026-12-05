@@ -3,6 +3,7 @@ import AIAccounts
 import AppKit
 import Combine
 import Foundation
+import SpriteSharing
 import SpriteSpec
 import SystemMonitoring
 
@@ -98,6 +99,8 @@ final class AgentService {
             case .refresh: try encode(await refresh(decode(SpriteReference.self, args, op)))
             case .barrier: try encode(barriers.report(decode(BarrierReport.self, args, op)))
             case .barriers: try encode(barrierList(decode(BarriersArgs.self, args, op)))
+            case .exportBundle: try exportBundle(decode(ExportArgs.self, args, op))
+            case .importBundle: try importBundle(args)
             }
             return AgentResponse(result: result)
         } catch {
@@ -168,6 +171,196 @@ final class AgentService {
         let contents = SpriteFolders.contents(in: folder(config.id))
         let notes = contents.skipped.map { "files: \($0)." }
         return try encode(GetResult(spec: .null, notes: notes.isEmpty ? nil : notes), spec: emitted(config, files: contents.files))
+    }
+
+    func exportBundle(_ args: ExportArgs) throws -> JSONValue {
+        let config = try resolve(args.sprite)
+        let contents = SpriteFolders.contents(in: folder(config.id))
+        let notes = contents.skipped.map { "files: \($0)." }
+        var meta = SpriteBundleMeta(
+            title: config.name,
+            summary: args.summary,
+            author: args.author.map { SpriteBundleAuthor(name: $0) },
+            version: args.version ?? "1.0.0",
+            category: args.category,
+            tags: args.tags
+        )
+        let hasMeta = args.summary != nil || args.author != nil || args.category != nil || (args.tags?.isEmpty == false) || args.version != nil
+        if !hasMeta { meta = SpriteBundleMeta(title: config.name) }
+
+        var preview: SpritePreviewSnapshot?
+        if args.withPreview == true, let design = config.design {
+            var values: [String: JSONValue] = [:]
+            for variable in design.variables {
+                switch variable.source {
+                case .reading(let id):
+                    if let reading = store.readings[id] {
+                        if let number = reading.number { values[variable.id] = .number(number) }
+                        else if let text = reading.text { values[variable.id] = .string(text) }
+                    }
+                case .command(let source):
+                    if let result = store.commands.result(for: source.normalized) {
+                        if let number = result.number { values[variable.id] = .number(number) }
+                        else if let text = result.text { values[variable.id] = .string(text) }
+                    }
+                case .constant(let text):
+                    values[variable.id] = .string(text)
+                }
+            }
+            if !values.isEmpty { preview = SpritePreviewSnapshot(values: values) }
+        }
+
+        let bundle = SpriteBundle.exportSprite(
+            config,
+            side: host.side(config.id),
+            files: contents.files,
+            environment: environment(),
+            meta: meta,
+            preview: preview
+        )
+        return try encode(
+            ExportResult(bundle: .null, filename: bundle.suggestedFilename, notes: notes.isEmpty ? nil : notes),
+            bundle: bundle.jsonValue()
+        )
+    }
+
+    func importBundle(_ args: JSONValue) throws -> JSONValue {
+        guard let rawBundle = args["bundle"], !rawBundle.isNull else {
+            throw AgentFailure(.badRequest, "import needs a “bundle”.")
+        }
+        let dryRun = args["dryRun"]?.bool ?? false
+        let trustCommands = args["trustCommands"]?.bool ?? false
+
+        let bundle: SpriteBundle
+        do {
+            bundle = try SpriteBundle.decode(rawBundle)
+        } catch let error as SpriteBundleError {
+            throw AgentFailure(.invalidSpec, error.description, diagnostics: [.error("", error.description)])
+        }
+
+        let env = environment()
+        let (audit, auditDiagnostics) = SpriteSecurityAudit.audit(bundle: bundle, environment: env, toolExists: SpriteSecurityAudit.defaultToolExists)
+        let (compiledSprites, compileDiagnostics) = bundle.compileAll(environment: env)
+        let diagnostics = merged(auditDiagnostics, compileDiagnostics)
+        let errors = diagnostics.filter { $0.severity == .error }
+        guard errors.isEmpty, compiledSprites.count == bundle.sprites.count else {
+            throw invalid(diagnostics)
+        }
+
+        let commandLines = audit.allCommands.map(\.summaryLine)
+        let fileNames = audit.allFiles.map { "\($0.name) (\($0.bytes) B\($0.isExecutable ? ", executable" : ""))" }
+        let warningLines = audit.allWarnings.map { "[\($0.severity.rawValue)] \($0.title): \($0.detail) (\($0.source))" }
+        var notes: [String] = []
+        if !audit.missingTools.isEmpty {
+            notes.append("Tools not found on PATH: \(audit.missingTools.joined(separator: ", ")).")
+        }
+
+        // Refuse to install any bundle with shell commands or embedded files unless explicitly trusted.
+        if audit.containsExecutableCode && !trustCommands && !dryRun {
+            notes.append("Bundle contains shell commands or script files. Review them and re-run with --trust-commands.")
+            let previews = compiledSprites.map { summary(normalizedForPreview($0.compiled.config), side: $0.compiled.side ?? .right) }
+            return try encode(ImportResult(
+                kind: bundle.kind.rawValue,
+                saved: false,
+                requiresTrust: true,
+                trustTier: audit.tier.rawValue,
+                sprites: previews,
+                commands: commandLines,
+                files: fileNames,
+                warnings: warningLines.isEmpty ? nil : warningLines,
+                diagnostics: diagnostics,
+                notes: notes
+            ))
+        }
+
+        if dryRun {
+            let previews = compiledSprites.map { summary(normalizedForPreview($0.compiled.config), side: $0.compiled.side ?? .right) }
+            return try encode(ImportResult(
+                kind: bundle.kind.rawValue,
+                saved: false,
+                requiresTrust: audit.containsExecutableCode ? !trustCommands : nil,
+                trustTier: audit.tier.rawValue,
+                sprites: previews,
+                commands: commandLines,
+                files: fileNames,
+                warnings: warningLines.isEmpty ? nil : warningLines,
+                diagnostics: diagnostics,
+                notes: notes.isEmpty ? nil : notes
+            ))
+        }
+
+        let profileLeft = Set(bundle.profile?.leftOrder ?? [])
+        var savedSummaries: [SpriteSummary] = []
+        for entry in compiledSprites {
+            var config = entry.compiled.config
+            // Imported bundles always create fresh local sprite IDs so they never silently overwrite another sprite.
+            config.id = UUID()
+            // Ensure unique display name if a sprite with that name already exists.
+            config.name = uniqueImportedName(for: config.name)
+            let side: SpriteSide = profileLeft.contains(entry.slot) ? .left : (entry.compiled.side ?? .right)
+
+            // Re-point command directories to the fresh UUID's folder if the sprite has files.
+            if let files = entry.compiled.files, !files.isEmpty {
+                try writeFiles(files, for: config.id)
+                let newDir = folder(config.id).path
+                if var design = config.design {
+                    design.variables = design.variables.map { variable in
+                        var v = variable
+                        if case .command(var cmd) = v.source {
+                            cmd.directory = newDir
+                            v.source = .command(cmd)
+                        }
+                        return v
+                    }
+                    if var board = design.board {
+                        board.root = Self.retargetDirectory(board.root, directory: newDir)
+                        design.board = board
+                    }
+                    config.design = design
+                }
+            }
+            let saved = store.save(config)
+            if host.side(saved.id) != side { host.setSide(saved.id, side) }
+            store.agentSaved(saved)
+            savedSummaries.append(summary(saved, side: side))
+        }
+
+        return try encode(ImportResult(
+            kind: bundle.kind.rawValue,
+            saved: true,
+            requiresTrust: nil,
+            trustTier: audit.tier.rawValue,
+            sprites: savedSummaries,
+            commands: commandLines,
+            files: fileNames,
+            warnings: warningLines.isEmpty ? nil : warningLines,
+            diagnostics: diagnostics,
+            notes: notes.isEmpty ? nil : notes
+        ))
+    }
+
+    private func uniqueImportedName(for desired: String) -> String {
+        let base = Self.storedName(desired)
+        let existing = Set(store.sprites.map { $0.name.lowercased() })
+        guard existing.contains(base.lowercased()) else { return base }
+        var index = 2
+        while true {
+            let suffix = " (\(index))"
+            let trimmed = String(base.prefix(max(1, 40 - suffix.count))).trimmingCharacters(in: .whitespacesAndNewlines)
+            let candidate = "\(trimmed)\(suffix)"
+            if !existing.contains(candidate.lowercased()) { return candidate }
+            index += 1
+        }
+    }
+
+    private static func retargetDirectory(_ block: BoardBlock, directory: String) -> BoardBlock {
+        var copy = block
+        if var command = copy.command {
+            command.directory = directory
+            copy.command = command
+        }
+        copy.children = copy.children.map { retargetDirectory($0, directory: directory) }
+        return copy
     }
 
     func validate(_ spec: JSONValue) throws -> JSONValue {
@@ -555,10 +748,11 @@ final class AgentService {
         }
     }
 
-    /// Encodes a result; `spec` replaces its `spec` member so the spec keeps its own key order.
-    private func encode<T: Encodable>(_ value: T, spec: JSONValue? = nil) throws -> JSONValue {
+    /// Encodes a result; `spec` or `bundle` replaces its member so key order is preserved.
+    private func encode<T: Encodable>(_ value: T, spec: JSONValue? = nil, bundle: JSONValue? = nil) throws -> JSONValue {
         var json = try JSONValue(encoding: value)
         if let spec { json.set("spec", spec) }
+        if let bundle { json.set("bundle", bundle) }
         return json
     }
 

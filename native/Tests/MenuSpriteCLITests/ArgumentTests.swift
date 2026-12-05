@@ -54,7 +54,7 @@ import Testing
 }
 
 @Test func everyVerbInTheContractExistsAndHasHelp() {
-    let contract = ["guide", "schema", "readings", "list", "get", "validate", "apply", "preview", "run", "refresh", "examples", "barrier", "barriers", "remove",
+    let contract = ["guide", "schema", "readings", "list", "get", "export", "import", "validate", "apply", "preview", "run", "refresh", "examples", "barrier", "barriers", "remove",
                     "enable", "disable", "show", "hide", "side", "open", "mcp", "setup", "version", "help"]
     #expect(Arguments.verbs.map(\.name) == contract)
     for verb in Arguments.verbs { #expect(Help.text(for: verb).hasPrefix("Usage: menusprite \(verb.name)")) }

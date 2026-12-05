@@ -87,31 +87,167 @@ extension StudioModel {
     }
 }
 
-/// The board half of the design pane: what opens when the sprite is clicked.
+/// Starter board templates shown when a sprite has no custom click board yet (and available from the board menu).
+enum BoardStarterTemplate: String, CaseIterable, Identifiable {
+    case classicPanel, metricDashboard, quickActions, scriptedPanel, blank
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .classicPanel: "Classic Panel"
+        case .metricDashboard: "Metric Dashboard"
+        case .quickActions: "Quick Actions Card"
+        case .scriptedPanel: "Scripted Panel"
+        case .blank: "Blank Board"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .classicPanel: "macwindow"
+        case .metricDashboard: "chart.xyaxis.line"
+        case .quickActions: "bolt.square"
+        case .scriptedPanel: "terminal"
+        case .blank: "doc"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .classicPanel: "Start from MenuSprite's built-in panel for this sprite's readings."
+        case .metricDashboard: "Hero value card, live gauge, history chart, and full stats list."
+        case .quickActions: "Compact stats overview with 1-click buttons to inspect, copy, or refresh."
+        case .scriptedPanel: "Interactive SwiftBar-style rows and command runner button."
+        case .blank: "A clean empty canvas with a single title block."
+        }
+    }
+
+    @MainActor
+    func make(for config: SpriteConfiguration, store: MonitoringStore) -> BoardDesign {
+        let design = config.design ?? SpriteDesign()
+        let firstVar = design.variables.first?.id
+        let readingVars = design.variables.filter { $0.readingID != nil }
+        let percentVar = readingVars.first { $0.readingID.map { store.metric($0).unit == .percent } ?? false }?.id ?? firstVar
+
+        switch self {
+        case .classicPanel:
+            return BoardDesign.starter(for: config)
+
+        case .metricDashboard:
+            var blocks: [BoardBlock] = []
+            if let firstVar {
+                var big = BoardBlock(kind: .value, name: "Current", variable: firstVar)
+                big.style.textStyle = .huge
+                if let percentVar {
+                    let gauge = BoardBlock(kind: .gauge, name: "Level", variable: percentVar)
+                    var card = BoardBlock(kind: .card, name: "Overview",
+                                          children: [BoardBlock(kind: .row, children: [big, gauge])],
+                                          segments: [.literal(config.name)])
+                    card.style.spacing = 8
+                    blocks.append(card)
+                } else {
+                    var card = BoardBlock(kind: .card, name: "Overview", children: [big], segments: [.literal(config.name)])
+                    card.style.spacing = 8
+                    blocks.append(card)
+                }
+                var chart = BoardBlock(kind: .chart, name: "History", variable: firstVar)
+                chart.style.height = 56
+                blocks.append(chart)
+            } else {
+                blocks.append(BoardBlock.text(config.name, style: .title))
+            }
+            if !design.variables.isEmpty {
+                blocks.append(BoardBlock(kind: .stats, name: "Values", variables: design.variables.map(\.id)))
+            }
+            return BoardDesign(root: .stack(blocks, spacing: 10), width: 360)
+
+        case .quickActions:
+            var blocks: [BoardBlock] = []
+            if !design.variables.isEmpty {
+                blocks.append(BoardBlock(kind: .stats, name: "Summary", variables: design.variables.map(\.id)))
+            } else {
+                blocks.append(BoardBlock.text(config.name, style: .headline))
+            }
+            var inspect = BoardBlock(kind: .button, name: "Inspect", segments: [.literal("Activity Monitor")], symbol: "gauge.with.dots.needle.50percent")
+            inspect.action = BoardAction(kind: .openApp, value: "Activity Monitor")
+            var refresh = BoardBlock(kind: .button, name: "Refresh", segments: [.literal("Refresh Now")], symbol: "arrow.clockwise")
+            refresh.action = BoardAction(kind: .refresh)
+            var actionsRow = BoardBlock(kind: .row, name: "Actions", children: [inspect, refresh])
+            actionsRow.style.spacing = 8
+            blocks.append(actionsRow)
+            if let firstVar {
+                var copyBtn = BoardBlock(kind: .button, name: "Copy", segments: [.literal("Copy Reading")], symbol: "doc.on.doc")
+                copyBtn.action = BoardAction(kind: .copyText, value: "\(config.name): {\(firstVar)}")
+                blocks.append(copyBtn)
+            }
+            return BoardDesign(root: .stack(blocks, spacing: 10), width: 340)
+
+        case .scriptedPanel:
+            var script = BoardBlock(kind: .script, name: "Script")
+            script.command = CommandSource(command: """
+            echo "\(config.name) | sfimage=\(config.symbol)"
+            echo "---"
+            echo "Host: $(scutil --get ComputerName 2>/dev/null || hostname) | font=Menlo"
+            echo "Uptime: $(uptime | sed 's/.*up \\([^,]*\\),.*/\\1/') | font=Menlo"
+            """, interval: 30)
+            var runBtn = BoardBlock(kind: .button, name: "Refresh", segments: [.literal("Run Again")], symbol: "play.fill")
+            runBtn.action = BoardAction(kind: .refresh)
+            return BoardDesign(root: .stack([script, runBtn], spacing: 10), width: 360)
+
+        case .blank:
+            return BoardDesign(root: .stack([BoardBlock.text(config.name, style: .headline)], spacing: 10), width: 340)
+        }
+    }
+}
+
+/// The board surface: what opens when the sprite is clicked.
 struct StudioBoardPane: View {
     @ObservedObject var model: StudioModel
     @ObservedObject var store: MonitoringStore
+    @State private var addingBlock = false
 
     var body: some View {
         if let board = model.board {
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
-                    Text("Board").font(.headline)
-                    Text("Opens when the sprite is clicked · click a block to select it · drag to move").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text("Click Board").font(.headline)
+                    Text("Click a block to edit · drag to reorder").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     Spacer()
+                    Button { addingBlock = true } label: {
+                        Label("Add Block", systemImage: "plus")
+                    }
+                    .popover(isPresented: $addingBlock, arrowEdge: .bottom) {
+                        AddBlockPopover(model: model, isPresented: $addingBlock)
+                    }
+                    Divider().frame(height: 16)
                     Toggle("Header", isOn: Binding(get: { board.showHeader }, set: { value in model.editBoard { $0.showHeader = value } }))
                         .toggleStyle(.checkbox)
                     Text("Width").font(.caption).foregroundStyle(.secondary)
                     Slider(value: Binding(get: { board.width }, set: { value in model.editBoard(coalesce: true) { $0.width = value.rounded() } }),
-                           in: BoardDesign.widths).frame(width: 90)
+                           in: BoardDesign.widths).frame(width: 86)
                     Text("\(Int(board.width)) pt").font(.caption).monospacedDigit().foregroundStyle(.secondary).frame(width: 38, alignment: .trailing)
                     Menu {
-                        Button("Start again from the classic panel") { model.edit { $0.board = BoardDesign.starter(for: model.config) } }
-                        Button("Use the classic panel instead", role: .destructive) { model.edit { $0.board = nil }; model.boardSelection = nil }
+                        Menu("Replace with Template") {
+                            ForEach(BoardStarterTemplate.allCases) { template in
+                                Button {
+                                    model.edit { $0.board = template.make(for: model.config, store: store) }
+                                    model.boardSelection = nil
+                                } label: {
+                                    Label(template.title, systemImage: template.symbol)
+                                }
+                            }
+                        }
+                        Divider()
+                        Button("Use Classic Panel Instead", role: .destructive) {
+                            model.edit { $0.board = nil }
+                            model.boardSelection = nil
+                        }
                     } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                        .help("Board options")
+                        .help("Board templates and options")
                 }
                 .controlSize(.small).padding(.horizontal, 16).padding(.vertical, 10)
+                Divider()
                 HSplitView {
                     ScrollView([.vertical, .horizontal]) {
                         BoardView(config: model.config, environment: BoardEnvironment(monitoring: store, power: nil), editing: editing)
@@ -123,38 +259,60 @@ struct StudioBoardPane: View {
                             .frame(maxWidth: .infinity, alignment: .top)
                     }
                     .defaultScrollAnchor(.top)
-                    .frame(minWidth: 300, maxWidth: .infinity)
+                    .frame(minWidth: 320, maxWidth: .infinity)
                     .background(Color(nsColor: .underPageBackgroundColor))
                     VStack(spacing: 0) {
-                        BoardPalette(model: model)
-                        Divider()
-                        BoardOutline(model: model).frame(maxHeight: 145)
+                        BoardOutline(model: model, addingBlock: $addingBlock).frame(minHeight: 120, maxHeight: 200)
                         Divider()
                         GeometryReader { proxy in
                             ScrollView { BoardInspector(model: model, store: store).padding(14).frame(width: proxy.size.width, alignment: .leading) }
                         }
-                        .frame(minHeight: 180)
+                        .frame(minHeight: 220)
                     }
-                    .frame(minWidth: 250, idealWidth: 280, maxWidth: 360)
+                    .frame(minWidth: 270, idealWidth: 300, maxWidth: 380)
                 }
             }
         } else {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("Board").font(.headline)
-                Text("Clicking this sprite opens its classic panel: \(classicName). Make a board to design what opens instead — values, charts, buttons that run commands, rows written by a script, and MenuSprite's own panels as blocks.")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                HStack {
-                    Button("Customize, starting from the current panel") {
-                        model.edit { $0.board = BoardDesign.starter(for: model.config) }
-                    }.keyboardShortcut(.defaultAction)
-                    Button("Start from a blank board") {
-                        model.edit { $0.board = BoardDesign(root: .stack([BoardBlock.text("Hello", style: .headline)]), width: 340) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Click Board").font(.title3.weight(.semibold))
+                        Text("Right now, clicking this sprite opens its classic panel: \(classicName). Pick a starter template below to build a custom board with values, charts, buttons, scripts, or MenuSprite panels.")
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                        ForEach(BoardStarterTemplate.allCases) { template in
+                            Button {
+                                model.edit { $0.board = template.make(for: model.config, store: store) }
+                                model.boardSelection = nil
+                            } label: {
+                                HStack(alignment: .top, spacing: 10) {
+                                    Image(systemName: template.symbol)
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .foregroundStyle(Color.accentColor)
+                                        .frame(width: 32, height: 32)
+                                        .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(template.title).font(.callout.weight(.semibold)).foregroundStyle(.primary)
+                                        Text(template.summary).font(.caption).foregroundStyle(.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                            .multilineTextAlignment(.leading)
+                                    }
+                                    Spacer(minLength: 4)
+                                }
+                                .padding(12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.09)))
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                 }
-                Spacer()
+                .padding(22)
             }
-            .padding(20)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
     }
 
@@ -187,63 +345,134 @@ struct StudioBoardPane: View {
     }
 }
 
-/// Blocks to add, grouped: click adds one under the selection, dragging drops it on a block.
-private struct BoardPalette: View {
+/// Compact searchable `+ Add Block` popover replacing the cramped always-open 20-button wall.
+private struct AddBlockPopover: View {
     @ObservedObject var model: StudioModel
-    @State private var open = true
+    @Binding var isPresented: Bool
+    @State private var search = ""
+
     private let groups: [(String, [BoardBlockKind])] = [
-        ("Layout", [.stack, .row, .card, .divider, .spacer]),
         ("Content", [.text, .value, .chart, .gauge, .stats, .button, .toggle, .image]),
-        ("From a command", [.output, .script, .blocks]),
-        ("MenuSprite panels", [.processes, .energy, .accounts, .readings])
+        ("Layout", [.card, .row, .stack, .divider, .spacer]),
+        ("From a Command", [.script, .blocks, .output]),
+        ("MenuSprite Panels", [.processes, .energy, .accounts, .readings])
     ]
+
+    private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button { open.toggle() } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
-                        .rotationEffect(.degrees(open ? 90 : 0)).frame(width: 9)
-                    Text("Add blocks").font(.system(size: 11, weight: .semibold)).textCase(.uppercase)
-                    Spacer()
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Add Block").font(.headline)
+                Spacer()
+                Button { isPresented = false } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.borderless)
+                    .keyboardShortcut(.cancelAction)
+                    .help("Close")
+            }
+
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).font(.caption)
+                TextField("Search blocks…", text: $search)
+                    .textFieldStyle(.plain)
+                if !search.isEmpty {
+                    Button { search = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                        .buttonStyle(.plain)
                 }
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 12).padding(.vertical, 8)
-                .contentShape(Rectangle())
-            }.buttonStyle(.plain)
-            if open {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(groups, id: \.0) { title, kinds in
-                            Text(title).font(.system(size: 10.5, weight: .semibold)).textCase(.uppercase).foregroundStyle(.secondary)
-                            FlowLayout(spacing: 4) {
-                                ForEach(kinds, id: \.self) { kind in
-                                    Button { model.addBlock(kind.rawValue) } label: {
-                                        Label(kind.title, systemImage: kind.symbol).font(.system(size: 11))
-                                            .padding(.horizontal, 7).padding(.vertical, 4)
-                                            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.primary.opacity(0.12)))
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(groups, id: \.0) { title, kinds in
+                        let filtered = kinds.filter { kind in
+                            query.isEmpty
+                                || kind.title.localizedCaseInsensitiveContains(query)
+                                || kind.rawValue.localizedCaseInsensitiveContains(query)
+                                || subtitle(for: kind).localizedCaseInsensitiveContains(query)
+                        }
+                        if !filtered.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(title)
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .textCase(.uppercase)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.leading, 4)
+                                ForEach(filtered, id: \.self) { kind in
+                                    Button {
+                                        model.addBlock(kind.rawValue)
+                                        isPresented = false
+                                    } label: {
+                                        HStack(spacing: 9) {
+                                            Image(systemName: kind.symbol)
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(Color.accentColor)
+                                                .frame(width: 22, height: 22)
+                                                .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
+                                            VStack(alignment: .leading, spacing: 1) {
+                                                Text(kind.title).font(.system(size: 12, weight: .medium)).foregroundStyle(.primary)
+                                                Text(subtitle(for: kind)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                            }
+                                            Spacer()
+                                            Image(systemName: "plus.circle").font(.caption).foregroundStyle(.tertiary)
+                                        }
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 5)
+                                        .contentShape(RoundedRectangle(cornerRadius: 6))
                                     }
                                     .buttonStyle(.plain)
                                     .onDrag { NSItemProvider(object: kind.rawValue as NSString) }
-                                    .help("Click to add below the selection, or drag onto a block")
                                 }
                             }
                         }
                     }
-                    .padding(.horizontal, 12).padding(.bottom, 10)
                 }
-                .frame(maxHeight: 185)
             }
+        }
+        .padding(12)
+        .frame(width: 310, height: 420)
+    }
+
+    private func subtitle(for kind: BoardBlockKind) -> String {
+        switch kind {
+        case .stack: "Vertical group of blocks"
+        case .row: "Side-by-side group of blocks"
+        case .card: "Titled surface container"
+        case .divider: "Hairline separator"
+        case .spacer: "Flexible vertical space"
+        case .text: "Static or {value} template text"
+        case .value: "Large hero numeric readout"
+        case .chart: "Live sparkline history graph"
+        case .gauge: "Horizontal progress meter"
+        case .stats: "Compact table of sprite values"
+        case .button: "Run command, open URL/app, or copy"
+        case .toggle: "On/off switch backed by commands"
+        case .image: "Local file or HTTPS image"
+        case .output: "Full raw output of a command"
+        case .script: "SwiftBar-style interactive rows"
+        case .blocks: "Dynamic JSON blocks from a script"
+        case .processes: "Live CPU, RAM, or Power app list"
+        case .energy: "Embedded Battery & Power dashboard"
+        case .accounts: "Embedded AI Accounts board"
+        case .readings: "All readings with mini graphs"
         }
     }
 }
 
 private struct BoardOutline: View {
     @ObservedObject var model: StudioModel
+    @Binding var addingBlock: Bool
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text("Blocks").font(.system(size: 11, weight: .semibold)).textCase(.uppercase).foregroundStyle(.secondary)
                 Spacer()
+                Button { addingBlock = true } label: { Image(systemName: "plus") }
+                    .buttonStyle(.borderless).help("Add a block")
+                    .accessibilityLabel("Add block")
                 if let block = model.selectedBlock, block.id != model.board?.root.id {
                     Button { delete(block.id) } label: { Image(systemName: "trash") }
                         .buttonStyle(.borderless).help("Delete the selected block (⌘⌫)")

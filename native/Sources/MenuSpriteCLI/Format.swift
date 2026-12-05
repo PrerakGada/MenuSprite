@@ -166,6 +166,39 @@ enum Format {
         "Ran “\(sprite)”'s commands again.\n" + (result.values.isEmpty ? "It has no values.\n" : "Values:\n" + values(result.values))
     }
 
+    static func importBundle(_ result: ImportResult, dryRun: Bool) -> String {
+        var text = ""
+        let count = result.sprites.count
+        let noun = count == 1 ? "sprite" : "sprites"
+        if result.requiresTrust == true {
+            text += "Import paused: this \(result.kind) runs shell commands or carries script files (trust tier \(result.trustTier)). Nothing was saved.\n"
+        } else if dryRun {
+            text += "Dry run: \(result.kind) with \(count) \(noun) (trust tier \(result.trustTier)) is valid. Nothing was saved.\n"
+        } else if result.saved {
+            text += "Imported \(count) \(noun) from \(result.kind):\n"
+        } else {
+            text += "Nothing was imported.\n"
+        }
+        if !result.sprites.isEmpty {
+            text += sprites(result.sprites)
+        }
+        if !result.commands.isEmpty {
+            text += "Commands:\n" + result.commands.map { "  \($0)\n" }.joined()
+        }
+        if !result.files.isEmpty {
+            text += "Embedded files:\n" + result.files.map { "  \($0)\n" }.joined()
+        }
+        if let warnings = result.warnings, !warnings.isEmpty {
+            text += "Security warnings:\n" + warnings.map { "  \($0)\n" }.joined()
+        }
+        text += notes(result.notes ?? [])
+        text += diagnostics(result.diagnostics)
+        if result.requiresTrust == true {
+            text += "Review the commands and files above, then re-run with --trust-commands to install.\n"
+        }
+        return text
+    }
+
     static func examples(_ examples: [AgentExamples.Example]) -> String {
         guard !examples.isEmpty else { return "No examples are built in yet.\n" }
         return table(["NAME", "WHAT IT SHOWS"], examples.map { [$0.name, $0.summary] })

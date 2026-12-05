@@ -111,6 +111,27 @@ public enum SpriteColorRule: String, Codable, CaseIterable, Sendable {
     public var usesUsagePace: Bool { self == .usagePace || self == .usagePacePercent }
 }
 
+/// Origin metadata for a sprite imported from a `.menusprite` file, URL, or the Community catalog.
+/// Optional on `SpriteConfiguration` so older saved files decode identically without it.
+public struct SpriteSourceMeta: Codable, Sendable, Equatable, Hashable {
+    public var id: String?
+    public var title: String?
+    public var author: String?
+    public var version: String?
+    public var sourceURL: String?
+    public var importedAt: Date?
+
+    public init(id: String? = nil, title: String? = nil, author: String? = nil, version: String? = nil,
+                sourceURL: String? = nil, importedAt: Date? = nil) {
+        self.id = id
+        self.title = title
+        self.author = author
+        self.version = version
+        self.sourceURL = sourceURL
+        self.importedAt = importedAt
+    }
+}
+
 public struct SpriteConfiguration: Identifiable, Codable, Sendable, Equatable {
     public var id: UUID
     public var name: String
@@ -201,6 +222,8 @@ public struct SpriteConfiguration: Identifiable, Codable, Sendable, Equatable {
     /// The gallery template this sprite was made from, which "Reset to template" goes back to.
     /// Nil for a sprite made from scratch or saved before the gallery existed.
     public var templateID: String?
+    /// Origin metadata when imported from a `.menusprite` bundle or the Community catalog.
+    public var sourceMeta: SpriteSourceMeta?
     public init(name: String = "My sprite", symbol: String = "gauge.with.dots.needle.50percent",
                 metricIDs: [String] = ["cpu.usage"], enabled: Bool = true, showInMenuBar: Bool = true) {
         id = UUID(); self.name = name; self.symbol = symbol; self.metricIDs = metricIDs

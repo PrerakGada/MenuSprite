@@ -81,15 +81,15 @@ struct HubView: View {
         .padding(.bottom, 12)
     }
 
-    /// Every full window, always in view: the hub is the one way into MenuSprite, so nothing may
-    /// hide behind a secondary click or the bottom of a tab.
+    /// Crisp 4-button footer linking straight to Menu Bar, Power & Hardware, Settings, and Quit.
     private var footer: some View {
         HStack(spacing: 6) {
-            footerButton("Sprites", "slider.horizontal.3", "Monitoring & Sprites", id: "hub-settings", actions.openSprites)
-            footerButton("Controls", "bolt.badge.clock", BuildFeatures.powerPageTitle,
-                         id: "hub-open-power-controls", actions.openPowerControls)
-            footerButton("Island", "capsule.fill", "Dynamic Island settings", id: "hub-open-island", actions.openIsland)
-            footerButton("Access", "lock.shield", "Permissions & Access", id: "hub-open-permissions", actions.openPermissions)
+            footerButton("Menu Bar", "menubar.rectangle", "Open Menu Bar Composer & Sprites",
+                         id: "hub-settings", action: actions.openSprites)
+            footerButton("Power", "bolt.fill", "Open Power & Hardware",
+                         id: "hub-open-power-controls", action: actions.openPowerControls)
+            footerButton("Settings", "gearshape", "Open MenuSprite Settings",
+                         id: "hub-open-settings", badge: updates.state.needsAttention, action: actions.openSettings)
             footerButton("Quit", "power", "Quit MenuSprite", id: "hub-quit") { NSApp.terminate(nil) }
         }
         .padding(.horizontal, 12)
@@ -97,10 +97,15 @@ struct HubView: View {
     }
 
     private func footerButton(_ title: String, _ symbol: String, _ help: String, id: String,
-                              _ action: @escaping () -> Void) -> some View {
+                              badge: Bool = false, action: @escaping () -> Void) -> some View {
         Button { if id != "hub-quit" { close() }; action() } label: {
             VStack(spacing: 3) {
-                Image(systemName: symbol).font(.system(size: 15))
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: symbol).font(.system(size: 15))
+                    if badge {
+                        Circle().fill(Color.accentColor).frame(width: 6, height: 6).offset(x: 4, y: -2)
+                    }
+                }
                 Text(title).font(.system(size: 11, weight: .medium)).lineLimit(1)
             }
             .frame(maxWidth: .infinity).padding(.vertical, 7)

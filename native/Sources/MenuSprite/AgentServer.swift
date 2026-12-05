@@ -44,6 +44,8 @@ final class AgentServer: @unchecked Sendable {
         let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
         guard descriptor >= 0 else { throw StartFailure(description: "Could not open a socket: \(String(cString: strerror(errno)))") }
         _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC)
+        var listenNoSigPipe: Int32 = 1
+        _ = setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &listenNoSigPipe, socklen_t(MemoryLayout<Int32>.size))
         var address: sockaddr_un
         do { address = try AgentSocket.address(for: path) } catch { close(descriptor); throw StartFailure(description: "\(error)") }
         // The mask makes the file 0600 from the moment it exists; chmod below only restates it.
@@ -110,6 +112,13 @@ final class AgentServer: @unchecked Sendable {
         let handler = self.handler
         Self.ioQueue.async {
             let request = Result { try Self.readRequest(client) }
+            // A probe that connected and closed without sending bytes (e.g. `AgentSocket.isListening`)
+            // has already disconnected; writing an error reply to a closed AF_UNIX socket can raise SIGPIPE
+            // when SO_NOSIGPIPE could not be set on an already-disconnected peer.
+            if case .failure(let error) = request, (error as? AgentFailure)?.code == .unavailable {
+                close(client)
+                return
+            }
             Task {
                 let response: AgentResponse
                 switch request {

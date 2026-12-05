@@ -95,7 +95,7 @@ struct SpriteGallery: View {
             Label("Sets", systemImage: "square.stack.3d.up").font(.system(size: 13, weight: .semibold))
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 10, alignment: .top)], alignment: .leading, spacing: 10) {
                 ForEach(SpriteTemplates.sets) { set in
-                    let missing = set.templateIDs.filter { store.sprites(from: $0).isEmpty }.count
+                    let missing = set.templateIDs.filter { store.sprites(matching: $0, includeVariants: true).isEmpty }.count
                     VStack(alignment: .leading, spacing: 8) {
                         Text(set.name).font(.system(size: 13, weight: .semibold))
                         Text(set.summary).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -133,7 +133,7 @@ struct SpriteGallery: View {
     }
 
     private func tile(_ template: SpriteTemplate) -> some View {
-        let added = store.sprites(from: template.id)
+        let added = store.sprites(matching: template.id, includeVariants: true)
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 0) {
                 if let preview = previews[template.id] { MenuBarChip(config: preview, store: store) }

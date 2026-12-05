@@ -115,15 +115,12 @@ extension SpriteTemplates {
 
     private static var bluetoothStatus: SpriteDesign {
         let rune = icon(SpriteSymbols.bluetooth, size: 15, name: "Bluetooth")
-        var dot = icon("circle.fill", size: 5, name: "Dot", color: "30D158")
+        var dot = DesignNode.dot(size: 5, color: "30D158", name: "Dot")
         dot.style.hidden = true
-        // A blank line under the dot lifts it to the rune's top corner: a column centres its pieces, and the
-        // gap below the dot is what holds it up there (a dot alone at the column's top floats above the rune).
-        var lift = DesignNode.text([.literal(" ")], size: 6, name: "Lift")
-        lift.style.tabular = false
-        let corner = DesignNode.column([dot, lift], gap: 7, name: "Corner")
+        var corner = DesignNode.column([dot], gap: 0, name: "Corner")
+        corner.style.justify = .start
         return SpriteDesign(
-            root: .row([rune, corner], gap: 0.5),
+            root: .row([rune, corner], gap: 1),
             variables: [reading("state", "Bluetooth", "bluetooth.state"), reading("audio", "Headphones", "bluetooth.audio"),
                         reading("connected", "Connected", "bluetooth.connected")],
             rules: [

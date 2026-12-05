@@ -3,9 +3,10 @@ import Foundation
 import SystemMonitoring
 
 extension SpecCompiler {
-    static let nodeKinds = ["row", "column", "text", "icon", "bar", "battery"]
+    static let nodeKinds = ["row", "column", "text", "icon", "bar", "battery", "dot"]
     static let nodeProperties = ["id", "name", "color", "size", "weight", "tabular", "opacity", "align", "gap", "justify",
-                                 "padding", "hidden", "shrink", "chargeInside", "max", "level"]
+                                 "padding", "hidden", "shrink", "chargeInside", "max", "level",
+                                 "background", "cornerRadius", "barStyle", "fontDesign"]
     static let nodeNotes = [
         "font": "Face text has no font: use size and weight (font is for board blocks).",
         "title": "Face nodes have no title; a text node is {\"text\": \"…\"}.",
@@ -64,12 +65,15 @@ extension SpecCompiler {
             if let level = object.raw("level") { node.variable = reference(level, path: object.path("level")) }
         case .bar, .battery:
             node.variable = reference(content, path: contentPath)
-            // A level bar stands the whole height of the menu bar, so in a column it pushes the lines above
+            // A vertical level bar stands the whole height of the menu bar, so in a column it pushes the lines above
             // and below it out of the bar.
-            if kind == .bar, parent == .column {
+            let requestedBarStyle = object.string("barStyle")
+            if kind == .bar, parent == .column, requestedBarStyle == nil || requestedBarStyle == BarStyle.vertical.rawValue {
                 report.warning(contentPath, "A level bar stands the full height of the menu bar, so inside a column it crowds out the other lines.",
                                hint: "put the bar beside the column, in a row: [{\"bar\": …}, {\"column\": […]}]")
             }
+        case .dot:
+            if let diameter = content.number, diameter > 0 { node.style.size = diameter }
         }
         if let id = explicitID(object) { node.id = id }
         node.name = object.string("name") ?? ""
@@ -112,6 +116,14 @@ extension SpecCompiler {
         if let maximum = object.number("max") {
             if maximum > 0 { style.maximum = maximum } else { report.error(object.path("max"), "max is the value that fills the bar: a positive number.") }
         }
+        if let raw = object["background"], let bg = color(raw, path: object.path("background"), keywords: ["pill", "tinted", "none"]) {
+            style.background = bg == "none" ? nil : bg
+        }
+        if let radius = object.number("cornerRadius") {
+            style.cornerRadius = clamped(radius, 0...20, path: object.path("cornerRadius"), what: "cornerRadius")
+        }
+        if let barStyle = choice(object, "barStyle", BarStyle.self) { style.barStyle = barStyle }
+        if let fontDesign = choice(object, "fontDesign", FontDesign.self) { style.fontDesign = fontDesign }
     }
 
     /// Zero kind keys, or more than one: say which, and guess at a misspelt one.

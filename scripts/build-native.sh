@@ -91,6 +91,8 @@ cp -R "$native_root/Resources/MenuBarIcons" "$app_path/Contents/Resources/MenuBa
 # Official Claude and Codex marks for the AI Accounts board (from CodexBar, MIT; the marks are their owners').
 rm -rf "$app_path/Contents/Resources/ProviderMarks"
 cp -R "$native_root/Resources/ProviderMarks" "$app_path/Contents/Resources/ProviderMarks"
+# Bundled offline starter community catalog for the Discover tab.
+cp "$native_root/Resources/StarterCommunityCatalog.json" "$app_path/Contents/Resources/StarterCommunityCatalog.json"
 bridge_path="$app_path/Contents/Frameworks/libNowPlayingBridge.dylib"
 if $public_preview; then
     codesign --force --options runtime --timestamp --sign "$signing_identity" "$sparkle_path/Versions/B/Autoupdate"

@@ -51,6 +51,20 @@ enum Arguments {
         Verb(name: "list", usage: "list", summary: "Your sprites: name, id, state, side, board kind and values."),
         Verb(name: "get", usage: "get <sprite>", summary: "A sprite as a spec, with its files. Edit it and apply it back.",
              minimum: 1, maximum: nil),
+        Verb(name: "export", usage: "export <sprite> [--out <file>] [--summary <text>] [--author <name>] [--category <cat>] [--with-preview]",
+             summary: "Export a sprite as a portable .menusprite file (local UUIDs stripped).",
+             minimum: 1, maximum: nil, values: ["out", "summary", "author", "category", "version"], lists: ["tag"], flags: ["with-preview"],
+             notes: """
+                 Writes a shareable .menusprite JSON document to --out <file> (or standard output). \
+                 --with-preview embeds the sprite's current values as safe static stand-ins for Import Review.
+                 """),
+        Verb(name: "import", usage: "import <file|url|-> [--dry-run] [--trust-commands]",
+             summary: "Audit and import a shareable .menusprite file (sprite, pack, or profile).",
+             minimum: 1, maximum: 1, flags: ["dry-run", "trust-commands"],
+             notes: """
+                 Accepts a local .menusprite file, an https:// URL, or - for standard input. \
+                 Bundles containing shell commands or script files are audited and refused unless --trust-commands is passed.
+                 """),
         Verb(name: "validate", usage: "validate <file|->", summary: "Check a spec without saving it.", minimum: 1, maximum: 1),
         Verb(name: "apply", usage: "apply <file|-> [--dry-run] [--preview <dir>] [--dark|--light|--both] [--value <id>=<value>]",
              summary: "Create a sprite, or replace the one with the same id or name.",

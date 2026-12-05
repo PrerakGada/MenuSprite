@@ -1,5 +1,18 @@
 import Foundation
 
+/// How closely an existing sprite matches a gallery template.
+public enum SpriteTemplateMatch: Int, Sendable, Comparable {
+    case none = 0
+    /// Created from another template variant, but displays the exact same set of readings.
+    case sameMetricsVariant = 1
+    /// Legacy or custom sprite (`templateID == nil`) displaying the exact same set of readings.
+    case legacySameMetrics = 2
+    /// Created directly from this exact template (`config.templateID == template.id`).
+    case exactTemplate = 3
+
+    public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+}
+
 /// A ready-made sprite in the gallery: a few settings run through the same conversion that turns an
 /// old settings-form sprite into a design, so every template draws the way a converted sprite does.
 /// A sprite made from one keeps the template's id, which is what "Reset to template" goes back to.
@@ -37,6 +50,44 @@ public struct SpriteTemplate: Identifiable, Sendable {
         return ids
     }
 
+    /// The canonical set of readings this template represents: displayed readings when any exist,
+    /// falling back to rule-only readings for icon-state sprites (like Bluetooth status).
+    public var semanticReadingSet: Set<String> {
+        let displayed = design?.displayedReadingIDs ?? recipe.metricIDs
+        return displayed.isEmpty ? Set(readingIDs) : Set(displayed)
+    }
+
+    /// The canonical reading set of a saved sprite configuration, matching `semanticReadingSet`.
+    public static func semanticReadingSet(of config: SpriteConfiguration) -> Set<String> {
+        if let design = config.design {
+            let displayed = design.displayedReadingIDs
+            return displayed.isEmpty ? Set(design.ruleOnlyReadingIDs) : Set(displayed)
+        }
+        return Set(config.metricIDs)
+    }
+
+    /// How closely `config` matches this template: exact `templateID`, legacy (`templateID == nil`)
+    /// with the exact same displayed readings, or another template variant with the same readings.
+    public func matchKind(for config: SpriteConfiguration) -> SpriteTemplateMatch {
+        if config.templateID == id { return .exactTemplate }
+        // Command-backed sprites are custom scripts; never conflate them with built-in reading templates.
+        if let design = config.design, !design.commandVariables.isEmpty { return .none }
+        let mine = semanticReadingSet
+        guard !mine.isEmpty, mine == Self.semanticReadingSet(of: config) else { return .none }
+        return config.templateID == nil ? .legacySameMetrics : .sameMetricsVariant
+    }
+
+    /// Whether `config` satisfies this template. By default matches exact `templateID` OR legacy
+    /// (`templateID == nil`) sprites showing the same readings; pass `includeVariants: true` for
+    /// Sets and Starter Profiles so different visual styles of the same reading aren't duplicated.
+    public func matches(_ config: SpriteConfiguration, includeVariants: Bool = false) -> Bool {
+        switch matchKind(for: config) {
+        case .exactTemplate, .legacySameMetrics: return true
+        case .sameMetricsVariant: return includeVariants
+        case .none: return false
+        }
+    }
+
     /// A new sprite from this template: its own id, the template's design, running and in the menu bar.
     public func make(metric: (String) -> Metric?) -> SpriteConfiguration {
         var config = recipe
@@ -69,6 +120,34 @@ public struct SpriteTemplateSet: Identifiable, Sendable {
 public enum SpriteTemplates {
     public static func template(_ id: String?) -> SpriteTemplate? { id.flatMap { id in all.first { $0.id == id } } }
     public static func templates(in category: SpriteTemplate.Category) -> [SpriteTemplate] { all.filter { $0.category == category } }
+
+    /// Sprites matching `templateID`, ordered best match first (exact template, then legacy same-metrics,
+    /// then variant same-metrics; within a tier, live visible sprites precede hidden/paused ones).
+    public static func matchingSprites(for templateID: String, in sprites: [SpriteConfiguration],
+                                       includeVariants: Bool = false) -> [SpriteConfiguration] {
+        guard let template = template(templateID) else {
+            return sprites.filter { $0.templateID == templateID }
+        }
+        return sprites.enumerated()
+            .compactMap { index, sprite -> (Int, SpriteTemplateMatch, Bool, SpriteConfiguration)? in
+                guard template.matches(sprite, includeVariants: includeVariants) else { return nil }
+                let kind = template.matchKind(for: sprite)
+                let live = sprite.enabled && sprite.showInMenuBar
+                return (index, kind, live, sprite)
+            }
+            .sorted { lhs, rhs in
+                if lhs.1 != rhs.1 { return lhs.1 > rhs.1 }
+                if lhs.2 != rhs.2 { return lhs.2 && !rhs.2 }
+                return lhs.0 < rhs.0
+            }
+            .map(\.3)
+    }
+
+    /// The single strongest existing sprite matching `templateID`, if any.
+    public static func bestMatch(for templateID: String, in sprites: [SpriteConfiguration],
+                                 includeVariants: Bool = true) -> SpriteConfiguration? {
+        matchingSprites(for: templateID, in: sprites, includeVariants: includeVariants).first
+    }
 
     /// What a new Mac starts with. Order is the menu bar's, left to right.
     public static let starterIDs = ["cpu.stacked", "memory.pressure", "power.system", "network.twoRows", "heat.fanTemp", "battery.glyph"]

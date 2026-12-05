@@ -151,6 +151,7 @@ extension SpriteDesign {
             return "\(base) “\(text.prefix(24))”"
         case .icon: return "\(base) · \(node.symbol)"
         case .bar, .battery: return "\(base) · \(node.variable.flatMap(variable)?.name ?? "no value")"
+        case .dot: return base
         case .row, .column: return "\(base) · \(node.children.count) inside"
         }
     }

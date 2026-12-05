@@ -1,6 +1,138 @@
 import SwiftUI
 import SystemMonitoring
 
+/// Top-level studio mode: zero-jargon visual Design by default, progressive disclosure into
+/// Pro / Tree (Flexbox AST, commands, multi-branch rules), and Click Board.
+enum StudioTab: String, CaseIterable, Identifiable {
+    case design, tree, board
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .design: "Design"
+        case .tree: "Pro / Tree"
+        case .board: "Click Board"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .design: "paintbrush"
+        case .tree: "square.stack.3d.up"
+        case .board: "rectangle.portrait.on.rectangle.portrait"
+        }
+    }
+}
+
+/// Preview bar backdrop so users can verify legibility across Dark, Light, and Wallpaper menu bars.
+enum StudioBackdrop: String, CaseIterable, Identifiable {
+    case dark, light, wallpaper
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .dark: "Dark"
+        case .light: "Light"
+        case .wallpaper: "Wallpaper"
+        }
+    }
+
+    var isDarkAppearance: Bool { self != .light }
+}
+
+/// Live value simulator for previewing threshold, pressure, pace, and missing-value rules without waiting.
+enum ValueSimulation: String, CaseIterable, Identifiable {
+    case live, low, medium, high, missing
+
+    var id: String { rawValue }
+
+    var shortTitle: String {
+        switch self {
+        case .live: "Live"
+        case .low: "20%"
+        case .medium: "75%"
+        case .high: "95%"
+        case .missing: "Missing"
+        }
+    }
+
+    @MainActor
+    func overrides(for design: SpriteDesign, store: MonitoringStore) -> [String: ValueOverride] {
+        guard self != .live else { return [:] }
+        var map: [String: ValueOverride] = [:]
+        for variable in design.variables {
+            if self == .missing {
+                map[variable.id] = ValueOverride(missing: true)
+                continue
+            }
+            if let readingID = variable.readingID {
+                let metric = store.metric(readingID)
+                if readingID == "memory.pressure" {
+                    let level = self == .low ? "Normal" : (self == .medium ? "Warning" : "Critical")
+                    map[variable.id] = ValueOverride(text: level)
+                } else if metric.group == .ai && metric.unit == .percent {
+                    let num: Double = self == .low ? 20 : (self == .medium ? 75 : 95)
+                    let pace = self == .low ? "on track" : (self == .medium ? "ahead" : "over")
+                    map[variable.id] = ValueOverride(number: num, pace: pace)
+                } else if metric.unit == .watts {
+                    map[variable.id] = ValueOverride(number: self == .low ? 12 : (self == .medium ? 38 : 62))
+                } else if metric.unit == .celsius {
+                    map[variable.id] = ValueOverride(number: self == .low ? 42 : (self == .medium ? 72 : 94))
+                } else if metric.unit == .text {
+                    let text = self == .low ? "Normal" : (self == .medium ? "Active" : "Alert")
+                    map[variable.id] = ValueOverride(text: text)
+                } else {
+                    let num: Double = self == .low ? 20 : (self == .medium ? 75 : 95)
+                    map[variable.id] = ValueOverride(number: num)
+                }
+            } else if variable.command != nil {
+                let num: Double = self == .low ? 20 : (self == .medium ? 75 : 95)
+                map[variable.id] = ValueOverride(number: num)
+            }
+        }
+        return map
+    }
+}
+
+/// Crisp menu-bar preview surface matching Dark, Light, or macOS Wallpaper translucent menu bars.
+struct StudioBackdropFill: View {
+    let backdrop: StudioBackdrop
+    var cornerRadius: CGFloat = 10
+
+    var body: some View {
+        Group {
+            switch backdrop {
+            case .dark:
+                RoundedRectangle(cornerRadius: cornerRadius)
+                    .fill(Color(white: 0.11))
+            case .light:
+                RoundedRectangle(cornerRadius: cornerRadius)
+                    .fill(Color(white: 0.92))
+            case .wallpaper:
+                ZStack {
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.14, green: 0.18, blue: 0.34),
+                            Color(red: 0.28, green: 0.17, blue: 0.42),
+                            Color(red: 0.11, green: 0.33, blue: 0.42)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    Rectangle().fill(Color.black.opacity(0.28))
+                }
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+            }
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius)
+                .stroke(backdrop == .light ? Color.black.opacity(0.10) : Color.white.opacity(0.10), lineWidth: 1)
+        )
+    }
+}
+
 /// The sprite being edited in the studio. Changes apply to the menu bar as they are made (saved a
 /// moment after the last one), with undo, redo and a revert to how the sprite was when opened.
 @MainActor
@@ -9,10 +141,35 @@ final class StudioModel: ObservableObject {
     @Published var selection: String?
     /// The block selected on the board.
     @Published var boardSelection: String?
+    /// Active top-level studio tab (`Design` by default; `Pro / Tree` and `Click Board` via progressive disclosure).
+    @Published var activeTab: StudioTab = .design {
+        didSet {
+            let isBoard = activeTab == .board
+            if showingBoard != isBoard { showingBoard = isBoard }
+        }
+    }
     /// Which surface the design pane shows: the menu-bar face or the board a click opens.
-    @Published var showingBoard = false
-    @Published var darkBar = true
-    @Published var zoom: CGFloat = 5
+    /// Kept synchronized with `activeTab` for render harnesses and existing call sites.
+    @Published var showingBoard = false {
+        didSet {
+            if showingBoard && activeTab != .board { activeTab = .board }
+            else if !showingBoard && activeTab == .board { activeTab = .design }
+        }
+    }
+    @Published var backdrop: StudioBackdrop = .dark {
+        didSet {
+            let dark = backdrop.isDarkAppearance
+            if darkBar != dark { darkBar = dark }
+        }
+    }
+    @Published var darkBar = true {
+        didSet {
+            if darkBar && backdrop == .light { backdrop = .dark }
+            else if !darkBar && backdrop != .light { backdrop = .light }
+        }
+    }
+    @Published var zoom: CGFloat = 4
+    @Published var simulation: ValueSimulation = .live
     /// The node a rule target picker is pointing at, outlined on the canvas.
     @Published var highlighted: String?
     let original: SpriteConfiguration
@@ -43,6 +200,28 @@ final class StudioModel: ObservableObject {
     var canRedo: Bool { !redoStack.isEmpty }
     var hasChanges: Bool { config != original }
     var selectedNode: DesignNode? { selection.flatMap(design.node) }
+    var simulationOverrides: [String: ValueOverride] { simulation.overrides(for: design, store: store) }
+
+    /// Renders the current design using either live values or the active Value Simulator overrides.
+    func renderPreview(height: CGFloat = NSStatusBar.system.thickness) -> DesignRenderer.Output {
+        let currentDesign = design
+        var glyph: BatteryGlyph?
+        if currentDesign.root.flattened.contains(where: { $0.kind == .battery }) {
+            glyph = store.batteryGlyph(ceiling: nil)
+            glyph?.percentInside = config.enabled
+            if simulation != .live {
+                switch simulation {
+                case .low: glyph?.percent = 20
+                case .medium: glyph?.percent = 75
+                case .high: glyph?.percent = 95
+                case .missing: glyph?.percent = nil
+                case .live: break
+                }
+            }
+        }
+        let values = store.designValues(currentDesign, overrides: simulationOverrides)
+        return DesignRenderer.render(currentDesign, values: values, height: height, battery: glyph)
+    }
 
     /// Applies a change. `coalesce` folds a burst of changes (typing, dragging a slider) into one undo step.
     func change(coalesce: Bool = false, _ body: (inout SpriteConfiguration) -> Void) {
@@ -239,22 +418,33 @@ final class StudioModel: ObservableObject {
     }
 }
 
-/// The whole right side of the window while a sprite is open: identity and state across the top,
-/// the design on the left, values and rules on the right.
+/// Progressive-disclosure Sprite Studio: clean header + 3 tabs (`Design`, `Pro / Tree`, `Click Board`),
+/// shared Retina Preview Stage with 1×/zoomed views and Live Value Simulator.
 struct SpriteStudio: View {
     @ObservedObject var model: StudioModel
     @ObservedObject var store: MonitoringStore
     let close: () -> Void
+    var onExport: ((SpriteConfiguration) -> Void)? = nil
+    var onBack: (() -> Void)? = nil
 
     var body: some View {
         VStack(spacing: 0) {
-            StudioHeader(model: model, store: store, close: close)
+            StudioHeader(model: model, store: store, close: close, onExport: onExport, onBack: onBack)
             Divider()
-            HSplitView {
-                StudioDesignPane(model: model, store: store)
-                    .frame(minWidth: 440, idealWidth: 600, maxWidth: .infinity)
-                StudioLogicPane(model: model, store: store)
-                    .frame(minWidth: 360, idealWidth: 420, maxWidth: 620)
+            switch model.activeTab {
+            case .design:
+                StudioPreviewStage(model: model, store: store)
+                Divider()
+                StudioSimpleDesignPane(model: model, store: store)
+            case .tree:
+                HSplitView {
+                    StudioDesignPane(model: model, store: store)
+                        .frame(minWidth: 440, idealWidth: 600, maxWidth: .infinity)
+                    StudioLogicPane(model: model, store: store)
+                        .frame(minWidth: 360, idealWidth: 420, maxWidth: 620)
+                }
+            case .board:
+                StudioBoardPane(model: model, store: store)
             }
         }
         .background(Color(nsColor: .windowBackgroundColor))
@@ -262,18 +452,129 @@ struct SpriteStudio: View {
     }
 }
 
+/// Shared Retina preview stage at the top of the Design tab: zoomed (3×–5×) and actual 1×
+/// side-by-side on Dark / Light / Wallpaper, plus the Live Value Simulator to verify rules visually.
+struct StudioPreviewStage: View {
+    @ObservedObject var model: StudioModel
+    @ObservedObject var store: MonitoringStore
+
+    var body: some View {
+        let output = model.renderPreview(height: NSStatusBar.system.thickness)
+        let dark = model.backdrop.isDarkAppearance
+        let zoomedZoom = min(5, max(3, model.zoom))
+        let zoomedImage = DesignRenderer.retinaImage(from: output.image, zoom: zoomedZoom, dark: dark)
+        let actualImage = DesignRenderer.retinaImage(from: output.image, zoom: 1, dark: dark)
+
+        VStack(spacing: 10) {
+            HStack(spacing: 14) {
+                // Zoomed Retina preview
+                ZStack {
+                    StudioBackdropFill(backdrop: model.backdrop, cornerRadius: 12)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        Image(nsImage: zoomedImage)
+                            .interpolation(.high)
+                            .padding(.horizontal, 18)
+                            .accessibilityLabel(output.accessibilityText)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: max(84, NSStatusBar.system.thickness * zoomedZoom + 22))
+
+                // Actual 1× menu-bar strip preview
+                VStack(spacing: 5) {
+                    ZStack {
+                        StudioBackdropFill(backdrop: model.backdrop, cornerRadius: 8)
+                        HStack(spacing: 8) {
+                            Image(nsImage: actualImage)
+                                .interpolation(.high)
+                            Text("9:41")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(dark ? Color.white.opacity(0.65) : Color.black.opacity(0.65))
+                        }
+                        .padding(.horizontal, 12)
+                    }
+                    .frame(minWidth: 130, maxWidth: 220)
+                    .frame(height: 36)
+                    Text("Actual 1× Menu Bar")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            HStack(spacing: 12) {
+                Picker("Backdrop", selection: $model.backdrop) {
+                    ForEach(StudioBackdrop.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 210)
+                .help("Preview on a Dark, Light, or Wallpaper menu bar")
+
+                HStack(spacing: 5) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Slider(value: $model.zoom, in: 3...5, step: 0.5)
+                        .frame(width: 72)
+                    Text("\(String(format: "%.1g", model.zoom))×")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 26, alignment: .leading)
+                }
+
+                Spacer(minLength: 8)
+
+                HStack(spacing: 6) {
+                    Text("Simulate:")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Picker("Value simulation", selection: $model.simulation) {
+                        ForEach(ValueSimulation.allCases) { Text($0.shortTitle).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 280)
+                    .help("Test threshold, pace, pressure, and missing-value rules without waiting")
+                }
+            }
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .background(Color(nsColor: .underPageBackgroundColor).opacity(0.55))
+    }
+}
+
 private struct StudioHeader: View {
     @ObservedObject var model: StudioModel
     @ObservedObject var store: MonitoringStore
     let close: () -> Void
+    var onExport: ((SpriteConfiguration) -> Void)? = nil
+    var onBack: (() -> Void)? = nil
     @State private var choosingSymbol = false
     @ObservedObject private var placement = SpritePlacement.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
+                if let onBack {
+                    Button {
+                        onBack()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "chevron.left").font(.system(size: 11, weight: .semibold))
+                            Text("Menu Bar").font(.callout.weight(.medium))
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Return to Menu Bar Composer")
+
+                    Text("/")
+                        .foregroundStyle(.tertiary)
+                }
+
                 Button { choosingSymbol = true } label: {
-                    SymbolImage(name: model.config.symbol).font(.system(size: 17)).frame(width: 34, height: 34)
+                    SymbolImage(name: model.config.symbol).font(.system(size: 16)).frame(width: 32, height: 32)
                         .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
                 }
                 .buttonStyle(.plain).help("The sprite's identity icon: shown in lists and when it is paused")
@@ -293,9 +594,9 @@ private struct StudioHeader: View {
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     TextField("Sprite name", text: model.binding(\.name, coalesce: true))
-                        .textFieldStyle(.plain).font(.system(size: 19, weight: .semibold, design: .rounded))
+                        .textFieldStyle(.plain).font(.system(size: 17, weight: .semibold, design: .rounded))
                         .accessibilityIdentifier("sprite-name")
-                    Text(model.isSaved ? (model.hasChanges ? "Changes apply to the menu bar as you make them" : "Live in the menu bar") : "Not saved yet")
+                    Text(model.isSaved ? (model.hasChanges ? "Changes apply live to the menu bar" : "Live in the menu bar") : "Not saved yet")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 8)
@@ -306,44 +607,62 @@ private struct StudioHeader: View {
                 Button("Revert") { model.revert() }.disabled(!model.hasChanges)
                     .help("Back to how this sprite was when you opened it")
                 if let template = model.template {
-                    Button("Reset to template") { model.resetToTemplate() }
+                    Button("Reset") { model.resetToTemplate() }
                         .help("Back to the gallery's “\(template.name)”: its design, values, rules and refresh. Undo brings your version back.")
                         .accessibilityIdentifier("reset-to-template")
+                }
+                if let onExport {
+                    Button {
+                        model.saveNow()
+                        onExport(model.config)
+                    } label: {
+                        Label("Export", systemImage: "square.and.arrow.up")
+                    }
+                    .help("Export this sprite as a shareable .menusprite file")
                 }
                 if !model.isSaved {
                     Button("Add sprite") { model.saveNow() }.keyboardShortcut(.defaultAction).accessibilityIdentifier("save-sprite")
                 }
-                Button { close() } label: { Image(systemName: "xmark") }.buttonStyle(.borderless)
-                    .keyboardShortcut(.cancelAction).help("Close the studio").accessibilityLabel("Close studio")
+                if onBack == nil {
+                    Button { close() } label: { Image(systemName: "xmark") }.buttonStyle(.borderless)
+                        .keyboardShortcut(.cancelAction).help("Close the studio").accessibilityLabel("Close studio")
+                }
             }
-            HStack(spacing: 14) {
+            HStack(spacing: 12) {
+                Picker("Studio Mode", selection: $model.activeTab) {
+                    ForEach(StudioTab.allCases) { tab in
+                        Label(tab.title, systemImage: tab.symbol).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 310)
+                .accessibilityIdentifier("studio-surface")
+
+                Divider().frame(height: 16)
+
                 Toggle("Running", isOn: model.binding(\.enabled)).toggleStyle(.switch).controlSize(.small)
                     .help("Off stops its readings and commands").accessibilityIdentifier("sprite-enabled")
-                Toggle("In menu bar", isOn: model.binding(\.showInMenuBar)).toggleStyle(.switch).controlSize(.small)
+                Toggle("In bar", isOn: model.binding(\.showInMenuBar)).toggleStyle(.switch).controlSize(.small)
                     .accessibilityIdentifier("sprite-menu-visible")
-                Divider().frame(height: 16)
-                HStack(spacing: 6) {
-                    Text("Side").font(.caption).foregroundStyle(.secondary)
-                    // Where it sits applies at once and is not part of undo: it is this Mac's layout, kept apart from the design.
-                    Picker("Side", selection: Binding(get: { placement.showsLeft(model.id) }, set: { placement.setLeft(model.id, $0) })) {
-                        Text("Left").tag(true)
-                        Text("Right").tag(false)
-                    }
-                    .pickerStyle(.segmented).labelsHidden().frame(width: 92)
-                    .disabled(!model.config.showInMenuBar)
-                    .help(model.config.showInMenuBar
-                          ? "Left sits over the front app's menus (\(placement.reveal == .hover ? "rest the pointer on it for \(placement.hoverDelay.formatted()) s" : "point at it and hold ⌘") to see them); right sits with the other menu bar items"
-                          : "Turn on “In menu bar” to choose left or right side")
-                    .accessibilityIdentifier("sprite-side")
+
+                Picker("Side", selection: Binding(get: { placement.showsLeft(model.id) }, set: { placement.setLeft(model.id, $0) })) {
+                    Text("Left").tag(true)
+                    Text("Right").tag(false)
                 }
-                HStack(spacing: 6) {
-                    Text("Refresh").font(.caption).foregroundStyle(.secondary)
-                    Picker("Refresh", selection: model.binding(\.interval)) {
-                        ForEach([1.0, 2, 5, 10, 30, 60], id: \.self) { Text("Every \(Int($0)) s").tag($0) }
-                    }
-                    .labelsHidden().frame(width: 104).help("How often the menu bar redraws this sprite's readings")
-                    .accessibilityIdentifier("sprite-interval")
+                .pickerStyle(.segmented).labelsHidden().frame(width: 88)
+                .disabled(!model.config.showInMenuBar)
+                .help(model.config.showInMenuBar
+                      ? "Left sits over the front app's menus (\(placement.reveal == .hover ? "rest the pointer on it for \(placement.hoverDelay.formatted()) s" : "point at it and hold ⌘") to see them); right sits with the other menu bar items"
+                      : "Turn on “In bar” to choose left or right side")
+                .accessibilityIdentifier("sprite-side")
+
+                Picker("Refresh", selection: model.binding(\.interval)) {
+                    ForEach([1.0, 2, 5, 10, 30, 60], id: \.self) { Text("\(Int($0)) s").tag($0) }
                 }
+                .labelsHidden().frame(width: 66).help("How often the menu bar redraws this sprite's readings")
+                .accessibilityIdentifier("sprite-interval")
+
                 Spacer(minLength: 0)
             }
         }
@@ -461,10 +780,11 @@ struct SymbolImage: View {
     }
 }
 
-/// Swatches for a colour value: the parent's colour, the menu bar's own, presets, or any colour.
+/// Swatches for a colour value: the parent's colour, the menu bar's own, adaptive system colours, or any colour.
 struct ColorChoice: View {
     @Binding var value: String
     var allowInherit = true
+    static let systemPresets = ["green", "yellow", "orange", "red", "blue", "cyan", "mint", "purple", "pink", "gray"]
     static let presets = ["FFFFFF", "30D158", "34C759", "FFD60A", "FF9F0A", "FF453A", "79BFFA", "0A84FF", "B8A1F3", "78DFBD", "A0A0A0", "000000"]
 
     var body: some View {
@@ -478,14 +798,13 @@ struct ColorChoice: View {
                 Circle().fill(LinearGradient(colors: [.white, .black], startPoint: .topLeading, endPoint: .bottomTrailing))
                     .frame(width: 14, height: 14)
             }
-            ForEach(Self.presets, id: \.self) { hex in
-                swatch(hex, help: "#\(hex)") { Circle().fill(spriteColor(hex)).frame(width: 14, height: 14) }
-            }
-            // A system colour by name (an agent's "teal") adapts to light and dark; shown so it is not invisible here.
-            if SpriteColors.system(value) != nil {
-                swatch(value, help: "\(value) (Apple's system colour, adapts to light and dark)") {
-                    Circle().fill(spriteColor(value)).frame(width: 14, height: 14)
+            ForEach(Self.systemPresets, id: \.self) { name in
+                swatch(name, help: "\(name.capitalized) (adaptive system colour)") {
+                    Circle().fill(spriteColor(name)).frame(width: 14, height: 14)
                 }
+            }
+            if SpriteColors.system(value) == nil, value != "auto", value != "inherit", SpriteColors.color(value) != nil {
+                swatch(value, help: "#\(value)") { Circle().fill(spriteColor(value)).frame(width: 14, height: 14) }
             }
             ColorPicker("", selection: Binding(
                 get: { SpriteColors.color(value).map { Color(nsColor: $0) } ?? .white },

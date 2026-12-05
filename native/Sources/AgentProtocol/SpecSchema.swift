@@ -117,7 +117,14 @@ public enum SpecSchema {
             "shrink": {"type": "boolean", "default": false, "description": "Text gives up size before it widens."},
             "chargeInside": {"type": "boolean", "default": true, "description": "Battery: draw the charge inside the glyph."},
             "max": {"type": "number", "exclusiveMinimum": 0, "default": 100, "description": "Level bar: the value that fills it."},
-            "level": {"type": "string", "description": "Icon: a value id whose 0–max reading fills the symbol's layers (wifi's bars)."}
+            "level": {"type": "string", "description": "Icon: a value id whose 0–max reading fills the symbol's layers (wifi's bars)."},
+            "background": {
+              "description": "Optional capsule/surface fill: none, pill, tinted, #RRGGBB or a colour name.",
+              "anyOf": [{"enum": ["pill", "tinted", "none"]}, {"$ref": "#/$defs/colorName"}, {"$ref": "#/$defs/hex"}]
+            },
+            "cornerRadius": {"type": "number", "minimum": 0, "maximum": 20, "description": "Corner radius for background; omitted draws a full pill capsule."},
+            "barStyle": {"enum": ["vertical", "horizontal", "segmented", "ring"], "default": "vertical", "description": "Level bar style."},
+            "fontDesign": {"enum": ["default", "rounded", "monospaced"], "default": "default", "description": "Font design for text (inherited by children when set on a container)."}
           }
         },
         "node": {
@@ -131,7 +138,8 @@ public enum SpecSchema {
             {"type": "object", "required": ["text"], "properties": {"text": {"$ref": "#/$defs/template"}}, "allOf": [{"$ref": "#/$defs/nodeProps"}], "unevaluatedProperties": false},
             {"type": "object", "required": ["icon"], "properties": {"icon": {"$ref": "#/$defs/symbol"}}, "allOf": [{"$ref": "#/$defs/nodeProps"}], "unevaluatedProperties": false},
             {"type": "object", "required": ["bar"], "properties": {"bar": {"$ref": "#/$defs/valueRef"}}, "allOf": [{"$ref": "#/$defs/nodeProps"}], "unevaluatedProperties": false},
-            {"type": "object", "required": ["battery"], "properties": {"battery": {"$ref": "#/$defs/valueRef"}}, "allOf": [{"$ref": "#/$defs/nodeProps"}], "unevaluatedProperties": false}
+            {"type": "object", "required": ["battery"], "properties": {"battery": {"$ref": "#/$defs/valueRef"}}, "allOf": [{"$ref": "#/$defs/nodeProps"}], "unevaluatedProperties": false},
+            {"type": "object", "required": ["dot"], "properties": {"dot": {"oneOf": [{"type": "null"}, {"type": "number", "minimum": 3, "maximum": 40}]}}, "allOf": [{"$ref": "#/$defs/nodeProps"}], "unevaluatedProperties": false}
           ]
         },
 

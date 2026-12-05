@@ -98,11 +98,12 @@ enum Envelope {
         .object([JSONMember("v", .number(Double(AgentProtocolVersion.current))), JSONMember("op", .string(op.rawValue)), JSONMember("args", args)])
     }
 
-    /// Typed arguments, with a spec set in afterwards so its keys stay in the order the agent wrote them.
+    /// Typed arguments, with a spec or bundle set in afterwards so its keys stay in the order written.
     /// `JSONValue` is nil-literal expressible, so `cond ? spec : nil` quietly makes `.null`; that is no spec.
-    static func arguments<T: Encodable>(_ value: T, spec: JSONValue? = nil) throws -> JSONValue {
+    static func arguments<T: Encodable>(_ value: T, spec: JSONValue? = nil, bundle: JSONValue? = nil) throws -> JSONValue {
         var json = try JSONValue(encoding: value)
         if let spec, !spec.isNull { json.set("spec", spec) }
+        if let bundle, !bundle.isNull { json.set("bundle", bundle) }
         return json
     }
 

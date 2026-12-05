@@ -295,6 +295,53 @@ struct AppWindowVersionFooter: View {
     }
 }
 
+/// Compact version & update status pill pinned to the bottom of the Open Window sidebar.
+struct AppSidebarVersionPill: View {
+    let updates: AppUpdatesModel
+    let onOpenUpdates: () -> Void
+
+    var body: some View {
+        Button(action: onOpenUpdates) {
+            HStack(spacing: 7) {
+                if updates.state.needsAttention {
+                    Circle().fill(Color(nsColor: .controlAccentColor)).frame(width: 7, height: 7)
+                    Text(AppUpdateCopy.statusSummary(for: updates.state, unavailableReason: nil))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color(nsColor: .labelColor))
+                        .lineLimit(1)
+                } else {
+                    Text("MenuSprite \(updates.currentVersionDescription)")
+                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(Color(nsColor: .secondaryLabelColor))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: updates.state.needsAttention ? "arrow.down.circle.fill" : "chevron.right")
+                    .font(.system(size: updates.state.needsAttention ? 12 : 9, weight: .semibold))
+                    .foregroundStyle(updates.state.needsAttention ? Color(nsColor: .controlAccentColor) : Color(nsColor: .secondaryLabelColor))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                updates.state.needsAttention
+                    ? Color(nsColor: .controlAccentColor).opacity(0.14)
+                    : Color(nsColor: .labelColor).opacity(0.05),
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .stroke(updates.state.needsAttention ? Color(nsColor: .controlAccentColor).opacity(0.35) : .clear, lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .help(updates.state.needsAttention ? "Open Software Update settings" : "Version & Updates")
+        .accessibilityIdentifier("sidebar-version-pill")
+        .onAppear { updates.refresh() }
+    }
+}
+
 /// Crisp non-hit-testing accent dot badge pinned to the top-right corner of the brand status-item button.
 final class StatusItemUpdateBadgeView: NSView {
     override init(frame frameRect: NSRect) {

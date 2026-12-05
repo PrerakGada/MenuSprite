@@ -2,12 +2,30 @@ import AppKit
 import SwiftUI
 import PowerControl
 
-/// The Controls page, laid out like System Settings: grouped sections, each row a name on the left and
-/// its one control on the right. Explanations sit behind ⓘ; only state and warnings are spelled out.
+/// Top-level sections of the unified Power & Hardware page.
+enum PowerSection: String, CaseIterable, Identifiable {
+    case battery = "Battery & Charge"
+    case awake = "Keep Awake"
+    case fans = "Fans"
+
+    var id: String { rawValue }
+
+    var symbol: String {
+        switch self {
+        case .battery: "battery.100percent.bolt"
+        case .awake: "cup.and.saucer"
+        case .fans: "fan"
+        }
+    }
+}
+
+/// Unified Power & Hardware page: Battery & Charge, Keep Awake (with icon/tint & automation), and
+/// live Fan controls. Also hosts the compact single-form Controls view inside the Battery & Power board.
 struct PowerView: View {
     @ObservedObject var store: PowerStore
     /// Set when this page sits inside the Battery & Power board, whose own options then join it.
     var board: EnergyBoardOptions?
+    @State private var section: PowerSection
     /// The limit while its slider is being dragged; applied on release.
     @State private var limitDraft: Double?
     @State private var draggingLimit = false
@@ -15,22 +33,44 @@ struct PowerView: View {
     @State private var lowPowerTick = false
     @State private var shortcutTaken = false
     @State private var pointerAllowed = PointerNudge.allowed
+    @State private var iconRevision = 0
+
+    init(store: PowerStore, board: EnergyBoardOptions? = nil, initialSection: PowerSection = .battery) {
+        self.store = store
+        self.board = board
+        _section = State(initialValue: initialSection)
+    }
 
     var body: some View {
         Group {
             if let board {
-                form(board).scrollContentBackground(.hidden)
+                embeddedForm(board).scrollContentBackground(.hidden)
             } else {
-                VStack(spacing:0) {
-                    HStack {
-                        Text(BuildFeatures.powerPageTitle).font(.system(size:25,weight:.semibold,design:.rounded))
+                VStack(spacing: 0) {
+                    HStack(spacing: 12) {
+                        Picker("Section", selection: $section) {
+                            ForEach(PowerSection.allCases) { item in
+                                Label(item.rawValue, systemImage: item.symbol).tag(item)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .fixedSize()
+                        .accessibilityIdentifier("power-section-picker")
                         Spacer()
-                        Button("Refresh") { store.refresh() }.keyboardShortcut("r",modifiers:.command)
-                    }.padding(.horizontal,24).padding(.vertical,16)
+                        Button { store.refresh() } label: {
+                            Label("Refresh", systemImage: "arrow.clockwise")
+                        }
+                        .controlSize(.small)
+                        .keyboardShortcut("r", modifiers: .command)
+                        .accessibilityIdentifier("power-refresh")
+                    }
+                    .padding(.horizontal, 20).padding(.vertical, 12)
                     Divider()
-                    form(nil)
-                }.frame(minWidth:680,minHeight:500)
-                .background(Color(nsColor:.windowBackgroundColor))
+                    sectionForm
+                }
+                .frame(minWidth: 680, minHeight: 500)
+                .background(Color(nsColor: .windowBackgroundColor))
             }
         }
         .onAppear {
@@ -44,36 +84,81 @@ struct PowerView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             pointerAllowed = PointerNudge.allowed
         }
+        .onReceive(NotificationCenter.default.publisher(for: MenuBarIconChoice.changed)) { _ in
+            iconRevision += 1
+        }
     }
-    private func form(_ board: EnergyBoardOptions?) -> some View {
+
+    @ViewBuilder private var sectionForm: some View {
+        switch section {
+        case .battery:
+            Form {
+                if store.helperState != .on || store.helperOutdated { Section { turnOn } }
+                noticeSection
+                status
+                if store.usesSystemLimit { systemLimit } else if store.snapshot.chargeSupported { bandLimit } else {
+                    Section("Charge limit") { Label(store.chargeUnsupportedReason, systemImage: "info.circle").foregroundStyle(.secondary) }
+                }
+                chargeNow
+                lowPowerSection
+                if store.helperInstalled || store.helperState == .needsApproval { helper }
+            }
+            .formStyle(.grouped)
+        case .awake:
+            Form {
+                noticeSection
+                awake
+                rules
+                lid
+                if store.helperState != .on || store.helperOutdated { Section { turnOn } }
+            }
+            .formStyle(.grouped)
+        case .fans:
+            Form {
+                if store.helperState != .on || store.helperOutdated { Section { turnOn } }
+                noticeSection
+                fansSection
+                if store.helperInstalled || store.helperState == .needsApproval { helper }
+            }
+            .formStyle(.grouped)
+        }
+    }
+
+    private func embeddedForm(_ board: EnergyBoardOptions) -> some View {
         Form {
             if store.helperState != .on || store.helperOutdated { Section { turnOn } }
-            if let notice = store.notice {
-                Section {
-                    HStack(alignment: .top, spacing: 8) {
-                        Label(notice,systemImage:"exclamationmark.circle").foregroundStyle(.orange).textSelection(.enabled)
-                        Spacer(minLength: 4)
-                        Button { store.notice = nil } label: { Image(systemName: "xmark") }
-                            .buttonStyle(.plain).foregroundStyle(.secondary)
-                            .help("Dismiss message").accessibilityLabel("Dismiss message")
-                    }
-                }
-            }
+            noticeSection
             status
             if store.usesSystemLimit { systemLimit } else if store.snapshot.chargeSupported { bandLimit } else {
-                Section("Charge limit") { Label(store.chargeUnsupportedReason,systemImage:"info.circle").foregroundStyle(.secondary) }
+                Section("Charge limit") { Label(store.chargeUnsupportedReason, systemImage: "info.circle").foregroundStyle(.secondary) }
             }
             chargeNow
-            performance
+            lowPowerSection
+            fansSection
             awake
             rules
             lid
             if store.helperInstalled || store.helperState == .needsApproval { helper }
-            if let board { boardSection(board) }
+            boardSection(board)
         }
         .formStyle(.grouped)
     }
-    private var performance: some View {
+
+    @ViewBuilder private var noticeSection: some View {
+        if let notice = store.notice {
+            Section {
+                HStack(alignment: .top, spacing: 8) {
+                    Label(notice, systemImage: "exclamationmark.circle").foregroundStyle(.orange).textSelection(.enabled)
+                    Spacer(minLength: 4)
+                    Button { store.notice = nil } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.plain).foregroundStyle(.secondary)
+                        .help("Dismiss message").accessibilityLabel("Dismiss message")
+                }
+            }
+        }
+    }
+
+    private var lowPowerSection: some View {
         let _ = lowPowerTick
         return Section {
             switchRow("Low Power Mode",
@@ -81,27 +166,22 @@ struct PowerView: View {
                       subtitle: store.helperInstalled ? nil : "Needs power controls on.",
                       isOn: Binding(get: { store.lowPowerEnabled }, set: { _ in store.toggleLowPower() }),
                       disabled: !store.helperInstalled)
-            if hasFans {
-                LabeledContent {
-                    Picker("Fans",selection:Binding(get: { store.fanTarget.percent ?? 0 }, set: { store.setFans($0 == 0 ? .automatic : .percent($0)) })) {
-                        Text("Automatic").tag(0)
-                        Text("80%").tag(80)
-                        Text("90%").tag(90)
-                        Text("Full blast").tag(100)
-                        if let held = store.fanTarget.percent, ![80,90,100].contains(held) { Text("\(held)%").tag(held) }
-                    }.labelsHidden().fixedSize().disabled(store.fanControlReason != nil)
-                } label: {
-                    VStack(alignment:.leading,spacing:2) {
-                        Text("Fans")
-                        Text(store.fanStatus).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
+        } header: { Text("Performance") }
+    }
+
+    private var fansSection: some View {
+        Section {
+            if hasFans || PowerStore.offline {
+                FanControlView(power: store)
+                    .padding(.vertical, 4)
             } else {
                 LabeledContent("Fans") {
-                    Text("None on this Mac").foregroundStyle(.secondary)
+                    Text("This Mac has no fans.").foregroundStyle(.secondary)
                 }
             }
-        } header: { Text("Performance") }
+        } header: {
+            titled("Fans", tip: "Controls each fan as a percentage of its maximum speed. macOS automatically regains control on quit, sleep, missed heartbeat, or critical heat.")
+        }
     }
     private func boardSection(_ board: EnergyBoardOptions) -> some View {
         BoardOptionsSection(options: board) { store.refreshBatteryStatus() }
@@ -308,6 +388,56 @@ struct PowerView: View {
                         .foregroundStyle(store.awake ? .green : (awakeSubtitle.hasPrefix("Paused") ? .orange : .secondary))
                 }
             }.accessibilityIdentifier("keep-awake")
+            LabeledContent {
+                HStack(spacing: 6) {
+                    ForEach(AwakeIcon.allCases) { icon in
+                        Button { store.awakeIcon = icon; store.settingsChanged() } label: {
+                            awakeIconPreview(icon)
+                                .frame(width: 40, height: 28)
+                                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
+                                .overlay(RoundedRectangle(cornerRadius: 7).stroke(icon == store.awakeIcon ? Color.accentColor : .clear, lineWidth: 1.5))
+                                .contentShape(RoundedRectangle(cornerRadius: 7))
+                        }
+                        .buttonStyle(.plain)
+                        .help(icon.title)
+                        .accessibilityLabel(icon.title)
+                        .accessibilityAddTraits(icon == store.awakeIcon ? .isSelected : [])
+                    }
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Active menu-bar icon")
+                    Text(store.awakeIcon.title).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            LabeledContent {
+                HStack(spacing: 6) {
+                    ForEach(AwakeTint.allCases) { tint in
+                        Button { store.awakeTint = tint; store.settingsChanged() } label: {
+                            Group {
+                                if let color = tint.color {
+                                    Circle().fill(Color(nsColor: color)).frame(width: 15, height: 15)
+                                } else {
+                                    Image(systemName: "circle.slash").font(.system(size: 14)).foregroundStyle(.secondary)
+                                }
+                            }
+                            .frame(width: 28, height: 26)
+                            .background(tint == store.awakeTint ? Color.accentColor.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 7))
+                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(tint == store.awakeTint ? Color.accentColor : .clear, lineWidth: 1.5))
+                            .contentShape(RoundedRectangle(cornerRadius: 7))
+                        }
+                        .buttonStyle(.plain)
+                        .help(tint.title)
+                        .accessibilityLabel(tint.title)
+                        .accessibilityAddTraits(tint == store.awakeTint ? .isSelected : [])
+                    }
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Active icon colour")
+                    Text(store.awakeTint.title).font(.caption).foregroundStyle(.secondary)
+                }
+            }
             Picker("Duration",selection:$store.duration) {
                 ForEach(AwakeDurations.all, id: \.self) { Text(AwakeDurations.title($0)).tag($0) }
             }.onChange(of:store.duration) { _,_ in store.settingsChanged() }
@@ -518,6 +648,18 @@ struct PowerView: View {
         HStack(spacing:6) {
             Text(title)
             if !tip.isEmpty { InfoTip(tip) }
+        }
+    }
+
+    private func awakeIconPreview(_ icon: AwakeIcon) -> some View {
+        _ = iconRevision
+        let color = store.awakeTint.color.map { Color(nsColor: $0) } ?? .primary
+        return Group {
+            if let art = AwakeIconArt.image(icon: icon, tint: .none, size: NSSize(width: 26, height: 16)) {
+                Image(nsImage: art).renderingMode(.template).foregroundStyle(color)
+            } else {
+                Image(systemName: icon.symbol).foregroundStyle(color)
+            }
         }
     }
 }

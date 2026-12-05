@@ -3,6 +3,7 @@ import AIAccounts
 import AppKit
 import AppUpdates
 import Combine
+import Darwin
 import PowerControl
 import SwiftUI
 import SystemMonitoring
@@ -10,6 +11,8 @@ import SystemMonitoring
 @main
 struct MenuSpriteMain {
     @MainActor static func main() {
+        // Never let a peer-closed Unix socket or subprocess pipe terminate MenuSprite with SIGPIPE.
+        Darwin.signal(SIGPIPE, SIG_IGN)
         // Diagnostic: where the power helper stands with macOS (SMAppService status), with no UI.
         if CommandLine.arguments.contains("--helper-status") {
             print("state \(PowerHelperInstall.state()) · SMAppService status \(PowerHelperInstall.service.status.rawValue) (0 notRegistered, 1 enabled, 2 requiresApproval, 3 notFound) · legacy \(PowerHelperInstall.legacyInstalled)")
@@ -45,6 +48,10 @@ struct MenuSpriteMain {
         AccountsRenderHarness.runIfRequested()
         WallpaperBandRenderHarness.runIfRequested()
         UpdatesRenderHarness.runIfRequested()
+        if let index = CommandLine.arguments.firstIndex(of: "--sharing-render"),
+           CommandLine.arguments.indices.contains(index + 1) {
+            exit(SharingRenderHarness.run(outputDirectory: CommandLine.arguments[index + 1]))
+        }
         // The agent server alone, on a scratch store, for testing the `menusprite` command end to end.
         AgentSandbox.runIfRequested()
         let app = NSApplication.shared
@@ -68,11 +75,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private(set) var updatesModel: AppUpdatesModel = AppUpdatesModel(updater: DisabledAppUpdater.shared)
     private var updateObserver: AppUpdateObservationToken?
     private var awakeObserver: AnyCancellable?
+    private var islandEnabledObserver: AnyCancellable?
     private var iconObserver: NSObjectProtocol?
     private(set) var permissionStore: PermissionStore?
     private var activationObserver: NSObjectProtocol?
     private var validation: NativeValidation?
     private(set) var monitoringStore: MonitoringStore!
+    private(set) var sharingController: SpriteImportController!
+    private var pendingOpenURLs: [URL] = []
+    private var pendingSettingsTab: SettingsTab = .general
+    private var pendingDiscoverSegment: DiscoverSegment = .community
+    private var pendingPowerSection: PowerSection = .battery
+    private var pendingSelectedSpriteID: UUID?
     private(set) var spriteMenuBar: SpriteMenuBar?
     private(set) var accountsStore: AccountsStore?
     private var accountsPanel: AccountsPanelController?
@@ -104,6 +118,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let backgroundWork = !arguments.contains { $0.hasPrefix("--") && ($0.hasSuffix("-validate") || $0.hasSuffix("-measure")) }
         monitoringStore = MonitoringStore(configurationURL: (releaseDirectory ?? energyDirectory ?? evidenceDirectory)?.appendingPathComponent("test-config.json"),
                                           spend: backgroundWork ? SpendService.shared : nil)
+        sharingController = SpriteImportController(store: monitoringStore)
+        sharingController.configure(
+            onOpenWindow: { [weak self] in self?.showMonitoring() },
+            onOpenDiscover: { [weak self] _ in self?.showDiscover() }
+        )
         let releasePreferences = (releaseDirectory ?? energyDirectory).map { _ in UserDefaults(suiteName: "MenuSprite.ReleaseValidation.\(UUID().uuidString)")! }
         powerStore = PowerStore(preferences: releasePreferences ?? .standard)
         // Restores the owned menu-bar spacing if anything cleared it. Silent, and a no-op unless the
@@ -126,8 +145,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                          visibility: { [unowned self] page, visible in
                              if page == .island { islandSettings?.visibilityChanged(visible) }
                          }),
-            updates: updatesModel
+            updates: updatesModel,
+            sharing: sharingController
         )
+        appWindow.onOpenUpdates = { [weak self] in self?.openSettings(tab: .updates) }
         installMenus()
         spriteMenuBar = SpriteMenuBar(store: monitoringStore, power: powerStore, showPower: { [weak self] in self?.showPower() }) { [weak self] config in
             self?.showMonitoring()
@@ -149,6 +170,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                                                      openPowerControls: { [weak self] in self?.showPower() },
                                                      openWork: { [weak self] in self?.showWork() },
                                                      openIsland: { [weak self] in self?.showIslandSettings() },
+                                                     openSettings: { [weak self] in self?.showGeneralSettings() },
                                                      editSprite: { [weak self] config in
                                                          self?.showMonitoring(); self?.monitoringStore.edit(config)
                                                      }))
@@ -247,8 +269,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.showAccounts() }
         } else if arguments.contains("--show-energy") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.showEnergy() }
+        } else if !pendingOpenURLs.isEmpty {
+            let urls = pendingOpenURLs
+            pendingOpenURLs = []
+            sharingController.enqueueIncomingURLs(urls)
+            sharingController.processPendingIfReady()
         } else if !arguments.contains("--background") && !launchedAtLogin {
             showMonitoring()
+        }
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard !headlessMeasurementActive, !urls.isEmpty else { return }
+        if let sharingController {
+            sharingController.enqueueIncomingURLs(urls)
+            sharingController.processPendingIfReady()
+        } else {
+            pendingOpenURLs.append(contentsOf: urls)
         }
     }
 
@@ -266,18 +303,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         updateMenuItem = updateItem
         refreshUpdateMenuItem()
         applicationMenu.addItem(.separator())
-        applicationMenu.addItem(menuItem("Monitoring & Sprites…", #selector(showMonitoring), ","))
-        applicationMenu.addItem(menuItem("Battery & Power…", #selector(showEnergy), "b"))
-        applicationMenu.addItem(menuItem("AI Accounts…", #selector(showAccounts), ""))
-        applicationMenu.addItem(menuItem("Dynamic Island…", #selector(showIslandSettings), ""))
-        if !BuildFeatures.publicPreview { applicationMenu.addItem(menuItem("Work & Clients…", #selector(showWork), "t")) }
-        applicationMenu.addItem(menuItem(BuildFeatures.powerPageTitle + "…", #selector(showPower), "p"))
+        applicationMenu.addItem(menuItem("Settings…", #selector(showGeneralSettings), ","))
+        applicationMenu.addItem(.separator())
+        applicationMenu.addItem(menuItem("Menu Bar", #selector(showMonitoring), "1"))
+        applicationMenu.addItem(menuItem("Discover", #selector(showDiscover), "2"))
+        applicationMenu.addItem(menuItem("Power & Hardware", #selector(showPower), "3"))
+        applicationMenu.addItem(menuItem("Dynamic Island", #selector(showIslandSettings), "4"))
+        applicationMenu.addItem(menuItem("AI Accounts", #selector(showAIAccountsPage), "5"))
+        if !BuildFeatures.publicPreview { applicationMenu.addItem(menuItem("Work & Clients", #selector(showWork), "t")) }
+        applicationMenu.addItem(.separator())
+        applicationMenu.addItem(menuItem("Battery & Power Popover…", #selector(showEnergy), "b"))
+        applicationMenu.addItem(menuItem("AI Accounts Popover…", #selector(showAccounts), ""))
         applicationMenu.addItem(menuItem("Permissions & Access…", #selector(showSettings), ""))
         applicationMenu.addItem(.separator())
         applicationMenu.addItem(NSMenuItem(title: "Hide MenuSprite", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h"))
         applicationMenu.addItem(menuItem("Quit MenuSprite", #selector(quit), "q"))
         applicationItem.submenu = applicationMenu
         mainMenu.addItem(applicationItem)
+
+        let fileItem = NSMenuItem()
+        let fileMenu = NSMenu(title: "File")
+        fileMenu.addItem(menuItem("Import Sprite or Profile…", #selector(importSpriteFromFile), "i"))
+        fileMenu.addItem(menuItem("Import from URL…", #selector(importSpriteFromURL), ""))
+        fileMenu.addItem(menuItem("Import from Clipboard", #selector(importSpriteFromClipboard), ""))
+        fileItem.submenu = fileMenu
+        mainMenu.addItem(fileItem)
         let editItem = NSMenuItem()
         let editMenu = NSMenu(title: "Edit")
         editMenu.addItem(NSMenuItem(title: "Undo", action: Selector(("undo:")), keyEquivalent: "z"))
@@ -482,6 +532,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                                                        openPowerControls: { [weak self] in self?.showPower() },
                                                        openWork: { [weak self] in self?.showWork() },
                                                        openIsland: { [weak self] in self?.showIslandSettings() },
+                                                       openSettings: { [weak self] in self?.showGeneralSettings() },
                                                        editSprite: { [weak self] config in self?.showMonitoring(); self?.monitoringStore.edit(config) }),
                                    close: { [weak island] in island?.close() }))
         }
@@ -492,6 +543,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         islandEnvironment = environment
         self.island = island
         islandSettings = IslandSettingsPage(environment: environment, island: island)
+        appWindow.setIslandEnabled(environment.settingsStore.value.enabled)
+        islandEnabledObserver = environment.settingsStore.$value
+            .map(\.enabled)
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] enabled in
+                MainActor.assumeIsolated { self?.appWindow.setIslandEnabled(enabled) }
+            }
         island.start()
     }
 
@@ -526,36 +585,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     // MARK: The window's pages
 
     /// The window while it shows that page, for validation runs.
-    var settingsWindow: NSWindow? { appWindow.window(showing: .access) }
+    var settingsWindow: NSWindow? { appWindow.window(showing: .settings) }
     var monitoringWindow: NSWindow? { appWindow.window(showing: .sprites) }
     var powerWindow: NSWindow? { appWindow.window(showing: .power) }
     var workWindow: NSWindow? { appWindow.window(showing: .work) }
 
-    @objc func showSettings() { open(.access) }
+    /// Opens Settings directly on Permissions & Access (used by Permissions menu entry & `NativeValidation`).
+    @objc func showSettings() { openSettings(tab: .permissions) }
+    /// Opens Settings on General (`⌘,` and Hub Settings button).
+    @objc func showGeneralSettings() { openSettings(tab: .general) }
+    func openSettings(tab: SettingsTab) {
+        pendingSettingsTab = tab
+        open(.settings, forceRebuild: appWindow.showing == .settings)
+    }
     @objc func showMonitoring() { open(.sprites) }
+    @objc func showDiscover() { openDiscover(segment: .community) }
+    func openDiscover(segment: DiscoverSegment = .community) {
+        pendingDiscoverSegment = segment
+        open(.discover, forceRebuild: appWindow.showing == .discover)
+    }
     @objc func showPower() { open(.power) }
+    @objc func showAIAccountsPage() { open(.ai) }
     @objc func showWork() { openWork() }
     func openWork(preferencesURL: URL? = nil) {
         guard !BuildFeatures.publicPreview else { return }
         workPreferencesURL = preferencesURL
         open(.work)
     }
+    @objc func importSpriteFromFile() {
+        showMonitoring()
+        sharingController.promptImportFromFile()
+    }
+    @objc func importSpriteFromURL() {
+        showMonitoring()
+        sharingController.promptImportFromURL()
+    }
+    @objc func importSpriteFromClipboard() {
+        showMonitoring()
+        sharingController.importFromClipboard()
+    }
 
     /// Opens the window on `page`; asking for the page already showing refreshes it instead.
-    private func open(_ page: AppPage) {
+    private func open(_ page: AppPage, forceRebuild: Bool = false) {
         guard !headlessMeasurementActive else { return }
-        let showing = appWindow.isVisible && appWindow.showing == page
-        appWindow.show(page)
+        let showing = appWindow.isVisible && appWindow.showing == page && !forceRebuild
+        appWindow.show(page, forceRebuild: forceRebuild)
         if showing { refresh(page) }
     }
 
     private func refresh(_ page: AppPage) {
         switch page {
-        case .sprites: monitoringStore.refresh()
+        case .sprites, .discover: monitoringStore.refresh()
         case .power: powerStore.refresh()
-        case .access: permissionStore?.refresh()
         case .island: islandSettings?.refreshChecks()
+        case .ai: accountsStore?.reload(force: true)
         case .work: break
+        case .settings:
+            permissionStore?.refresh()
+            updatesModel.refresh()
         }
     }
 
@@ -564,40 +651,81 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         switch page {
         case .sprites:
             monitoringStore.setLibraryOpen(true)
-            return host(MonitoringView(store: monitoringStore))
+            let selected = pendingSelectedSpriteID
+            pendingSelectedSpriteID = nil
+            return host(MonitoringView(
+                store: monitoringStore,
+                sharing: sharingController,
+                onOpenDiscover: { [weak self] in self?.showDiscover() },
+                onOpenStripSettings: { [weak self] in self?.openSettings(tab: .menuBar) },
+                initialSelectedSpriteID: selected
+            ))
+        case .discover:
+            monitoringStore.setLibraryOpen(true)
+            let segment = pendingDiscoverSegment
+            pendingDiscoverSegment = .community
+            return host(DiscoverView(
+                store: monitoringStore,
+                sharing: sharingController,
+                initialSegment: segment,
+                onOpenSprite: { [weak self] id in
+                    self?.pendingSelectedSpriteID = id
+                    self?.showMonitoring()
+                },
+                onOpenMenuBar: { [weak self] in self?.showMonitoring() }
+            ))
         case .power:
             powerStore.opened()
-            return host(PowerView(store: powerStore))
+            let section = pendingPowerSection
+            pendingPowerSection = .battery
+            return host(PowerView(store: powerStore, initialSection: section))
         case .island:
             return islandSettings?.makeView() ?? host(Text("The Dynamic Island is not running in this launch.")
                 .foregroundStyle(.secondary).frame(minWidth: 820, maxWidth: .infinity, minHeight: 640, maxHeight: .infinity))
+        case .ai:
+            if let accounts = accountsStore {
+                accounts.opened()
+                return host(AIAccountsPageView(store: accounts))
+            }
+            return host(Text("AI Accounts are unavailable in this launch.")
+                .foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity))
         case .work:
             let store = workPreferencesURL.map { WorkStore(preferencesURL: $0) } ?? WorkStore()
             workStore = store
             store.opened()
             return host(WorkBoard(store: store))
-        case .access:
+        case .settings:
             let store = PermissionStore()
             permissionStore = store
             store.opened()
-            return host(PermissionsView(store: store, openPowerControls: { [weak self] in self?.showPower() }))
+            let tab = pendingSettingsTab
+            return host(SettingsPageView(
+                power: powerStore,
+                permissionStore: store,
+                updates: updatesModel,
+                accounts: accountsStore,
+                openPowerControls: { [weak self] in self?.showPower() },
+                agentServerRunning: { [weak self] in self?.agentServer?.isRunning == true },
+                initialTab: tab
+            ))
         }
     }
 
     private func pageClosed(_ page: AppPage) {
         switch page {
-        case .sprites: monitoringStore.setLibraryOpen(false)
+        case .sprites, .discover: monitoringStore.setLibraryOpen(false)
         case .power: powerStore.closed()
         case .island: islandSettings?.closed()
+        case .ai: accountsStore?.closed()
         case .work: workStore?.closed(); workStore = nil; workPreferencesURL = nil
-        case .access: permissionStore?.closed(); permissionStore = nil
+        case .settings: permissionStore?.closed(); permissionStore = nil
         }
     }
 
-    /// A page's view passes only its minimum size to the window, which otherwise keeps the size it has.
+    /// Hosts a SwiftUI page inside `AppWindowController`'s detail container without fighting the split view.
     private func host<Content: View>(_ view: Content) -> NSView {
         let host = NSHostingView(rootView: view)
-        host.sizingOptions = [.minSize]
+        host.sizingOptions = []
         return host
     }
 

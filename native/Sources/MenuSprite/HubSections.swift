@@ -310,20 +310,54 @@ struct HubSpritesSection: View {
 
     var body: some View {
         HubScroll {
-            HubCard(title: "Left strip") {
-                LeftStripControls(compact: true)
-                Text("Put a sprite there from its right-click menu or the studio's Left | Right switch. Drag strip sprites to reorder them.")
-                    .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Button("Left strip settings…") {
-                    // The Sprites window opens on its Left strip page.
-                    UserDefaults.standard.set("strip", forKey: "MenuSprite.SpritesPane")
-                    close(); actions.openSprites()
+            if !monitoring.profiles.isEmpty {
+                HubCard(
+                    title: "Profiles",
+                    trailing: AnyView(
+                        Button("Manage…") { close(); actions.openSprites() }
+                            .buttonStyle(.borderless)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Color.accentColor)
+                    )
+                ) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(monitoring.profiles) { profile in
+                                let active = monitoring.activeProfileID == profile.id
+                                Button { monitoring.switchProfile(to: profile.id) } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: profile.symbol)
+                                            .font(.system(size: 11, weight: .medium))
+                                        Text(profile.name)
+                                            .font(.system(size: 12, weight: active ? .semibold : .medium))
+                                            .lineLimit(1)
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .foregroundStyle(active ? Color.white : Color.primary)
+                                    .background(active ? Color.accentColor : Color.primary.opacity(0.07), in: Capsule())
+                                    .contentShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("hub-profile-\(profile.id.uuidString)")
+                                .accessibilityAddTraits(active ? .isSelected : [])
+                            }
+                        }
+                    }
                 }
-                .controlSize(.small)
+            }
+            HubCard(title: "Left strip") {
+                Toggle(isOn: $placement.enabled) {
+                    Text("Use the left strip").font(.system(size: 12.5, weight: .medium))
+                }
+                .toggleStyle(.switch).controlSize(.small)
+                .accessibilityIdentifier("hub-left-strip-toggle")
+                Text("Place sprites on the left or right below, or arrange your full menu bar in the Composer.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if monitoring.sprites.isEmpty {
                 HubCard {
-                    Text("No sprites yet. Open Settings to build your first menu-bar reading.")
+                    Text("No sprites yet. Open Menu Bar to build or pick your first sprite.")
                         .font(.system(size: 13)).foregroundStyle(.secondary)
                 }
             }
@@ -370,7 +404,7 @@ struct HubSpritesSection: View {
                 }
             }
             Button { close(); actions.openSprites() } label: {
-                Label("Open Monitoring & Sprites", systemImage: "slider.horizontal.3")
+                Label("Open Menu Bar Composer", systemImage: "menubar.rectangle")
             }
             .controlSize(.small)
         }
@@ -401,8 +435,8 @@ struct HubWorkSection: View {
 
 // MARK: - Tools
 
-/// "Report a Problem…" / "Send Feedback…" first, so they are found without scrolling; then keep-awake
-/// and the sensors that have no page of their own.
+/// Quick system actions in the Hub: Keep Awake, live Fans, and core temperatures.
+/// Deep app preferences (icon, spacing, login, updates, feedback) now live in Window → Settings.
 struct HubToolsSection: View {
     @ObservedObject var monitoring: MonitoringStore
     @ObservedObject var power: PowerStore
@@ -413,11 +447,7 @@ struct HubToolsSection: View {
 
     var body: some View {
         HubScroll {
-            HubFeedbackCard(close: close)
-            HubUpdatesCard(updates: updates, close: close)
             HubKeepAwakeCard(power: power, openPowerControls: { close(); actions.openPowerControls() })
-            HubMenuBarSpacingCard()
-            HubMenuBarIconCard()
             HubCard(title: "Fans") {
                 if hasFans {
                     FanControlView(power: power)
@@ -429,6 +459,15 @@ struct HubToolsSection: View {
                 HubStat(label: "CPU temperature", value: monitoring.hubValue("sensor.cpuTemperature"))
                 HubStat(label: "GPU temperature", value: monitoring.hubValue("sensor.gpuTemperature"))
             }
+            HStack(spacing: 8) {
+                Text("Icon, spacing, login & updates live in Settings.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                Button("Settings…") { close(); actions.openSettings() }
+                    .controlSize(.small)
+                    .accessibilityIdentifier("hub-tools-open-settings")
+            }
+            .padding(.horizontal, 2)
         }
         .onAppear { hasFans = !BatteryHardware().fans().isEmpty }
     }

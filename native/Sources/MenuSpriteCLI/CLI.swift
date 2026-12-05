@@ -1,6 +1,7 @@
 import AgentProtocol
 import Darwin
 import Foundation
+import SpriteSharing
 
 /// The `menusprite` verbs. Everything that touches sprites goes through the running app; the guide, schema,
 /// help and setup work without it. Human output by default, the raw answer with `--json`, errors on
@@ -65,6 +66,8 @@ struct CLI: Sendable {
             // Standard output stays the spec alone, so it can be saved and applied back.
             if !json, let notes = (try? Envelope.decode(raw, as: GetResult.self))?.notes, !notes.isEmpty { console.writeError(Format.notes(notes)) }
             return ExitStatus.ok
+        case "export": return try exportBundle(invocation, json: json)
+        case "import": return try importBundle(invocation, json: json)
         case "validate": return try validate(invocation, json: json)
         case "apply": return try apply(invocation, json: json)
         case "preview": return try preview(invocation, json: json)
@@ -139,6 +142,118 @@ struct CLI: Sendable {
         let readings = result.readings
         console.write(readings.isEmpty ? (query.map { "No readings match “\($0)”.\n" } ?? "No readings.\n") : Format.readings(readings, sampled: result.sampled == true))
         return ExitStatus.ok
+    }
+
+    private func exportBundle(_ invocation: Invocation, json: Bool) throws -> Int32 {
+        let tags = invocation.list("tag")
+        let args = ExportArgs(
+            sprite: invocation.joined,
+            summary: invocation.option("summary"),
+            author: invocation.option("author"),
+            category: invocation.option("category"),
+            tags: tags.isEmpty ? nil : tags,
+            version: invocation.option("version"),
+            withPreview: invocation.has("with-preview") ? true : nil
+        )
+        let raw = try client.result(.exportBundle, try Envelope.arguments(args))
+        let result = try Envelope.decode(raw, as: ExportResult.self)
+        let bundle = raw["bundle"] ?? result.bundle
+        if let outPath = invocation.option("out") {
+            let destination = absolute(outPath)
+            let parent = (destination as NSString).deletingLastPathComponent
+            if !parent.isEmpty {
+                try FileManager.default.createDirectory(atPath: parent, withIntermediateDirectories: true)
+            }
+            let data = Data((bundle.serialized(pretty: true) + "\n").utf8)
+            do {
+                try data.write(to: URL(fileURLWithPath: destination), options: .atomic)
+            } catch {
+                throw CommandError("Cannot write \(outPath): \(error.localizedDescription)")
+            }
+            if json { emit(raw) }
+            else {
+                console.write("Exported \(destination)\n")
+                if let notes = result.notes, !notes.isEmpty { console.writeError(Format.notes(notes)) }
+            }
+            return ExitStatus.ok
+        }
+        emit(json ? raw : bundle)
+        if !json, let notes = result.notes, !notes.isEmpty { console.writeError(Format.notes(notes)) }
+        return ExitStatus.ok
+    }
+
+    private func importBundle(_ invocation: Invocation, json: Bool) throws -> Int32 {
+        let source = invocation.words[0]
+        let dryRun = invocation.has("dry-run")
+        let trustCommands = invocation.has("trust-commands")
+        let bundleJSON = try loadBundle(source)
+        let bundle: SpriteBundle
+        do {
+            bundle = try SpriteBundle.decode(bundleJSON)
+        } catch let error as SpriteBundleError {
+            throw CommandError(error.description)
+        }
+
+        // Fast-path local audit check before sending a scripted bundle without --trust-commands,
+        // while still letting the running app perform full compilation diagnostics when dry-run or importing.
+        let raw = try client.result(
+            .importBundle,
+            try Envelope.arguments(
+                ImportArgs(bundle: .null, dryRun: dryRun ? true : nil, trustCommands: trustCommands ? true : nil),
+                bundle: bundle.jsonValue()
+            )
+        )
+        let result = try Envelope.decode(raw, as: ImportResult.self)
+        if json {
+            emit(raw)
+        } else if result.requiresTrust == true {
+            console.writeError(Format.importBundle(result, dryRun: dryRun))
+        } else {
+            console.write(Format.importBundle(result, dryRun: dryRun))
+        }
+        if result.requiresTrust == true { return ExitStatus.failure }
+        return (result.saved || dryRun) ? ExitStatus.ok : ExitStatus.failure
+    }
+
+    private func loadBundle(_ source: String) throws -> JSONValue {
+        if source.lowercased().hasPrefix("http://") || source.lowercased().hasPrefix("file://") {
+            throw CommandError(CommunityError.insecureURL(source).description)
+        }
+        if source.lowercased().hasPrefix("https://") {
+            let url: URL
+            do { url = try CommunityCatalogClient.validateRemoteURL(source) }
+            catch let error as CommunityError { throw CommandError(error.description) }
+            let box = SyncBox<Result<Data, Error>>()
+            let semaphore = DispatchSemaphore(value: 0)
+            let transport = URLSessionCommunityTransport()
+            Task {
+                do {
+                    var req = URLRequest(url: url)
+                    req.setValue("\(SpriteBundleFormat.mimeType), application/json", forHTTPHeaderField: "Accept")
+                    let (data, response) = try await transport.fetch(request: req)
+                    guard (200...299).contains(response.statusCode) else {
+                        throw CommunityError.httpStatus(response.statusCode)
+                    }
+                    guard data.count <= SpriteBundleFormat.maxBundleBytes else {
+                        throw CommunityError.payloadTooLarge(bytes: data.count, limit: SpriteBundleFormat.maxBundleBytes)
+                    }
+                    box.set(.success(data))
+                } catch {
+                    box.set(.failure(error))
+                }
+                semaphore.signal()
+            }
+            _ = semaphore.wait(timeout: .now() + 20)
+            guard let outcome = box.get() else { throw CommandError("Timed out downloading \(source).") }
+            let data: Data
+            switch outcome {
+            case .success(let bytes): data = bytes
+            case .failure(let error): throw CommandError("Could not download \(source): \(error)")
+            }
+            do { return try JSONValue.parse(data) }
+            catch let error as JSONParseError { throw CommandError("\(source): \(error.description)") }
+        }
+        return try loadSpec(source)
     }
 
     private func validate(_ invocation: Invocation, json: Bool) throws -> Int32 {
@@ -377,5 +492,18 @@ struct CLI: Sendable {
     private func report(_ failure: AgentFailure, json: Bool) {
         if json { console.writeError(Envelope.failure(failure).serialized(pretty: true) + "\n"); return }
         console.writeError("menusprite: \(failure.message)\n" + Format.diagnostics(failure.diagnostics ?? []))
+    }
+}
+
+private final class SyncBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: Value?
+
+    func set(_ value: Value) {
+        lock.withLock { storage = value }
+    }
+
+    func get() -> Value? {
+        lock.withLock { storage }
     }
 }

@@ -7,6 +7,8 @@ final class SpriteMenuBar {
     private var items: [UUID: SpriteMenuItem] = [:]
     private var order: [UUID] = []
     private var leftOrder: [UUID] = []
+    private var rightOrder: [UUID] = []
+    private var hasInitialized = false
     /// Sprites Prerak moved left are drawn here, over the frontmost app's menus; nil while none are.
     private var strip: LeftStrip?
     private let placement = SpritePlacement.shared
@@ -48,17 +50,30 @@ final class SpriteMenuBar {
         for (otherID, item) in items where otherID != id && item.hasVisibleBoard { item.closeBoard() }
     }
     func closeBoardsForValidation() { for item in items.values { item.closeBoard() } }
+    /// Clears AppKit's persisted `NSStatusItem Preferred Position` keys for these sprites so programmatic
+    /// reordering (Composer drag or Profile switch) takes effect immediately on the right menu bar.
+    static func clearSavedStatusPositions(for ids: [UUID], defaults: UserDefaults = .standard) {
+        for id in ids {
+            defaults.removeObject(forKey: "NSStatusItem Preferred Position MonitorSprite-\(id.uuidString)")
+        }
+    }
+
     func update() {
         let visible = store.sprites.filter(\.showInMenuBar)
         let ids = visible.map(\.id)
         let left = ids.filter(placement.showsLeft)
         let right = ids.filter { !placement.showsLeft($0) }
-        if left != leftOrder, Set(left) == Set(leftOrder), right == order.filter({ !leftOrder.contains($0) }) {
+        if left != leftOrder, Set(left) == Set(leftOrder), right == rightOrder {
             // Only the strip's order changed (a sprite was dragged): re-arrange it, leave the right side be.
             strip?.arrange(left.compactMap { id in items[id].map { (id, $0.button) } })
             order = ids; leftOrder = left
         }
-        if ids != order || left != leftOrder {
+        if ids != order || left != leftOrder || right != rightOrder {
+            // When right-side sprites change order or membership after initial startup (e.g. Composer
+            // reorder or Profile switch), clear stale macOS preferred positions before recreating items.
+            if hasInitialized && right != rightOrder {
+                Self.clearSavedStatusPositions(for: Array(Set(right).union(rightOrder)))
+            }
             for item in items.values { item.remove() }
             items = [:]
             if left.isEmpty { strip?.tearDown(); strip = nil } else if strip == nil {
@@ -75,14 +90,15 @@ final class SpriteMenuBar {
                                                   openAccounts: { [weak self] anchor, window in self?.openAccounts?(anchor, window) })
             }
             strip?.arrange(left.compactMap { id in items[id].map { (id, $0.button) } })
-            order = ids; leftOrder = left
+            order = ids; leftOrder = left; rightOrder = right
         }
+        hasInitialized = true
         for config in visible { items[config.id]?.update(config) }
         strip?.relayout()
     }
     func removeAll() {
         for item in items.values { item.remove() }
-        items = [:]; order = []; leftOrder = []
+        items = [:]; order = []; leftOrder = []; rightOrder = []; hasInitialized = false
         strip?.tearDown(); strip = nil
         store.changed = nil; placement.changed = nil
     }

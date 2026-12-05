@@ -72,14 +72,14 @@ enum HubTab: String, CaseIterable, Identifiable {
         case .ai: 880
         case .sprites: 660
         case .work: 330
-        case .tools: 540
+        case .tools: 460
         }
     }
     /// The Power page carries the power flow's category pills and the grouped apps list; the
     /// other pages keep the hub's usual width.
     var preferredWidth: CGFloat { self == .power ? EnergyDocumentView.preferredWidth : 480 }
     static var available: [HubTab] {
-        allCases.filter { !(BuildFeatures.publicPreview && $0 == .work) }
+        allCases.filter { $0 != .work }
     }
 }
 
@@ -230,13 +230,14 @@ final class HubPanel: NSPanel {
     }
 }
 
-/// What the hub can hand back to the app: the full windows that are too large for a panel.
+/// What the hub can hand back to the app: the full window destinations.
 struct HubActions {
     var openSprites: () -> Void = {}
     var openPermissions: () -> Void = {}
     var openPowerControls: () -> Void = {}
     var openWork: () -> Void = {}
     var openIsland: () -> Void = {}
+    var openSettings: () -> Void = {}
     var editSprite: (SpriteConfiguration) -> Void = { _ in }
 }
 

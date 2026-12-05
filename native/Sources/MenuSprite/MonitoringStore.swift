@@ -9,6 +9,8 @@ final class MonitoringStore: ObservableObject {
     @Published private(set) var readings: [String: Reading] = [:]
     @Published private(set) var history: [String: [HistoryPoint]] = [:]
     @Published private(set) var sprites: [SpriteConfiguration] = []
+    @Published private(set) var profiles: [MenuBarProfile] = []
+    @Published private(set) var activeProfileID: UUID?
     @Published private(set) var isSampling = false
     @Published private(set) var discoveringSensors = false
     @Published private(set) var lastSample: Date?
@@ -41,6 +43,7 @@ final class MonitoringStore: ObservableObject {
     /// endpoints and survives their failures.
     private let spend: (any SpendEstimating)?
     private let configurationURL: URL
+    private let placement: SpritePlacement
     private var task: Task<Void, Never>?
     private var aiTask: Task<Void, Never>?
     private var planTask: Task<Void, Never>?
@@ -68,15 +71,20 @@ final class MonitoringStore: ObservableObject {
     /// Refresh also runs on window activation; the usage endpoints rate-limit repeated fetches.
     static let aiForceFloor: TimeInterval = 60
 
-    /// Version 2 seeded the battery item once. The marker lives in the saved file rather than
-    /// in preferences, so deleting the item keeps it deleted and a test store stays self-contained.
-    private struct Saved: Codable { var version = 2; var sprites: [SpriteConfiguration]; var cachedMetrics: [Metric]? = nil }
-    static let currentConfigurationVersion = 2
+    /// Version 2 seeded the battery item once; version 3 adds switchable menu bar profiles while
+    /// keeping top-level `sprites` intact for backwards compatibility.
+    static let currentConfigurationVersion = MonitoringSavedConfiguration.currentVersion
+
+    /// The currently active menu bar profile, if loaded.
+    var activeProfile: MenuBarProfile? {
+        activeProfileID.flatMap { id in profiles.first { $0.id == id } }
+    }
 
     init(configurationURL: URL? = nil, usage: any UsageFetching = UsageService.shared,
-         spend: (any SpendEstimating)? = nil) {
+         spend: (any SpendEstimating)? = nil, placement: SpritePlacement = .shared) {
         self.usage = usage
         self.spend = spend
+        self.placement = placement
         self.configurationURL = configurationURL ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("MenuSprite", isDirectory: true).appendingPathComponent("monitoring.json")
         let coreCount = ProcessInfo.processInfo.processorCount
@@ -222,8 +230,14 @@ final class MonitoringStore: ObservableObject {
 
     // MARK: Gallery
 
-    /// Saved sprites made from `templateID`.
-    func sprites(from templateID: String) -> [SpriteConfiguration] { sprites.filter { $0.templateID == templateID } }
+    /// Saved sprites made from `templateID` (or legacy `templateID == nil` sprites displaying the exact same readings).
+    func sprites(from templateID: String) -> [SpriteConfiguration] {
+        SpriteTemplates.matchingSprites(for: templateID, in: sprites, includeVariants: false)
+    }
+    /// Saved sprites matching `templateID`, optionally including different visual variants of the same readings.
+    func sprites(matching templateID: String, includeVariants: Bool = true) -> [SpriteConfiguration] {
+        SpriteTemplates.matchingSprites(for: templateID, in: sprites, includeVariants: includeVariants)
+    }
     /// Adds a sprite made from `template` to the end of the menu bar and returns it.
     @discardableResult
     func add(_ template: SpriteTemplate) -> SpriteConfiguration {
@@ -234,12 +248,211 @@ final class MonitoringStore: ObservableObject {
     /// Adds every template in `set` that is not already in the menu bar; returns how many were added.
     @discardableResult
     func add(_ set: SpriteTemplateSet) -> Int {
-        let missing = set.templateIDs.filter { sprites(from: $0).isEmpty }.compactMap(SpriteTemplates.template)
+        let missing = set.templateIDs.filter { sprites(matching: $0, includeVariants: true).isEmpty }.compactMap(SpriteTemplates.template)
         for template in missing { add(template) }
         notice = missing.isEmpty ? "Every sprite in \(set.name) is already in your menu bar."
             : "Added \(missing.count) sprite\(missing.count == 1 ? "" : "s") from \(set.name)."
         return missing.count
     }
+
+    // MARK: Profiles & Bar Ordering
+
+    /// Switches the menu bar to `id` atomically: saves the outgoing profile's current arrangement,
+    /// activates the target profile's Left/Right sprites in order, disables unused sprites (0% CPU),
+    /// and updates `SpritePlacement` in a single pass.
+    func switchProfile(to id: UUID) {
+        guard profiles.contains(where: { $0.id == id }) else { return }
+        if activeProfileID != id {
+            syncActiveProfileFromCurrentState()
+        }
+        guard let refreshedIndex = profiles.firstIndex(where: { $0.id == id }) else { return }
+        var target = profiles[refreshedIndex]
+        target.normalize(validSpriteIDs: Set(sprites.map(\.id)))
+        profiles[refreshedIndex] = target
+        activeProfileID = target.id
+        sprites = MenuBarProfileEngine.apply(profile: target, to: sprites)
+        placement.applyProfile(
+            leftIDs: Set(target.leftSpriteIDs),
+            enabled: target.leftStripEnabled,
+            background: target.leftStripBackground.flatMap(SpritePlacement.Background.init(rawValue:)),
+            notify: false
+        )
+        persist(syncActive: false)
+        changed?()
+        schedule(immediate: true)
+    }
+
+    /// Creates a new custom profile and optionally switches to it immediately.
+    @discardableResult
+    func createProfile(name: String, symbol: String = "menubar.rectangle", summary: String = "",
+                       leftSpriteIDs: [UUID] = [], rightSpriteIDs: [UUID] = [], backgroundSpriteIDs: [UUID] = [],
+                       leftStripEnabled: Bool? = nil, leftStripBackground: String? = nil,
+                       spacingPreset: String? = nil, activate: Bool = true) -> MenuBarProfile {
+        syncActiveProfileFromCurrentState()
+        let uniqueName = MenuBarProfileEngine.uniqueProfileName(name, existing: profiles.map(\.name))
+        var profile = MenuBarProfile(
+            name: uniqueName,
+            symbol: symbol,
+            summary: summary,
+            leftSpriteIDs: leftSpriteIDs,
+            rightSpriteIDs: rightSpriteIDs,
+            backgroundSpriteIDs: backgroundSpriteIDs,
+            leftStripEnabled: leftStripEnabled,
+            leftStripBackground: leftStripBackground,
+            spacingPreset: spacingPreset
+        )
+        profile.normalize(validSpriteIDs: Set(sprites.map(\.id)))
+        profiles.append(profile)
+        if activate {
+            switchProfile(to: profile.id)
+        } else {
+            persist(syncActive: false)
+        }
+        notice = "Created profile “\(profile.name)”."
+        return profile
+    }
+
+    /// Creates a new profile from a `StarterProfilePreset`, semantically reusing existing sprites
+    /// that already display the same readings instead of duplicating them.
+    @discardableResult
+    func createProfile(from preset: StarterProfilePreset, name: String? = nil, activate: Bool = true) -> MenuBarProfile {
+        syncActiveProfileFromCurrentState()
+        let created = MenuBarProfileEngine.createProfile(
+            from: preset,
+            existingSprites: sprites,
+            metric: knownMetric,
+            name: name,
+            existingNames: profiles.map(\.name)
+        )
+        for var added in created.addedSprites {
+            if Self.migratesDesignsOnLoad, added.design == nil {
+                added.design = SpriteDesign.migrated(from: added, metric: knownMetric)
+            }
+            if !activate {
+                added.enabled = false
+                added.showInMenuBar = false
+            }
+            added.normalize()
+            sprites.append(added)
+        }
+        profiles.append(created.profile)
+        if activate {
+            switchProfile(to: created.profile.id)
+        } else {
+            persist(syncActive: false)
+        }
+        notice = "Created profile “\(created.profile.name)”."
+        return created.profile
+    }
+
+    /// Duplicates an existing profile (keeping the same sprite references and layout settings).
+    @discardableResult
+    func duplicateProfile(_ id: UUID, activate: Bool = true) -> MenuBarProfile? {
+        syncActiveProfileFromCurrentState()
+        guard let source = profiles.first(where: { $0.id == id }) else { return nil }
+        var copy = source
+        copy.id = UUID()
+        copy.name = MenuBarProfileEngine.uniqueProfileName("\(source.name) Copy", existing: profiles.map(\.name))
+        copy.presetID = nil
+        copy.updatedAt = Date()
+        profiles.append(copy)
+        if activate {
+            switchProfile(to: copy.id)
+        } else {
+            persist(syncActive: false)
+        }
+        notice = "Duplicated profile “\(copy.name)”."
+        return copy
+    }
+
+    /// Renames a profile and optionally updates its symbol and summary.
+    func renameProfile(_ id: UUID, name: String, symbol: String? = nil, summary: String? = nil) {
+        guard let index = profiles.firstIndex(where: { $0.id == id }) else { return }
+        profiles[index].name = name
+        if let symbol { profiles[index].symbol = symbol }
+        if let summary { profiles[index].summary = summary }
+        profiles[index].updatedAt = Date()
+        profiles[index].normalize(validSpriteIDs: Set(sprites.map(\.id)))
+        persist(syncActive: false)
+    }
+
+    /// Updates optional Left Strip and spacing settings on a profile.
+    func updateProfileSettings(_ id: UUID, leftStripEnabled: Bool?? = nil,
+                               leftStripBackground: String?? = nil, spacingPreset: String?? = nil) {
+        guard let index = profiles.firstIndex(where: { $0.id == id }) else { return }
+        if let leftStripEnabled { profiles[index].leftStripEnabled = leftStripEnabled }
+        if let leftStripBackground { profiles[index].leftStripBackground = leftStripBackground }
+        if let spacingPreset { profiles[index].spacingPreset = spacingPreset }
+        profiles[index].updatedAt = Date()
+        if id == activeProfileID {
+            let profile = profiles[index]
+            placement.applyProfile(
+                leftIDs: Set(profile.leftSpriteIDs),
+                enabled: profile.leftStripEnabled,
+                background: profile.leftStripBackground.flatMap(SpritePlacement.Background.init(rawValue:)),
+                notify: false
+            )
+            persist(syncActive: false)
+            changed?()
+        } else {
+            persist(syncActive: false)
+        }
+    }
+
+    /// Deletes a profile, switching away first if it is active. Refuses to delete the last profile.
+    func deleteProfile(_ id: UUID) {
+        guard profiles.count > 1, profiles.contains(where: { $0.id == id }) else { return }
+        let removedName = profiles.first { $0.id == id }?.name ?? "profile"
+        if activeProfileID == id, let fallback = profiles.first(where: { $0.id != id }) {
+            switchProfile(to: fallback.id)
+        }
+        profiles.removeAll { $0.id == id }
+        persist(syncActive: false)
+        notice = "Deleted profile “\(removedName)”."
+    }
+
+    /// Atomically updates Left Strip order, Right Menu Bar order, and optional background sprites for
+    /// the active profile (used by the Menu Bar Composer).
+    func reorderBarSprites(leftIDs: [UUID], rightIDs: [UUID], backgroundIDs: [UUID]? = nil) {
+        ensureActiveProfileExists()
+        guard let activeID = activeProfileID, let index = profiles.firstIndex(where: { $0.id == activeID }) else { return }
+        let result = MenuBarProfileEngine.reordered(
+            sprites: sprites,
+            leftIDs: leftIDs,
+            rightIDs: rightIDs,
+            backgroundIDs: backgroundIDs,
+            profile: profiles[index]
+        )
+        sprites = result.sprites
+        profiles[index] = result.profile
+        placement.applyProfile(
+            leftIDs: Set(result.profile.leftSpriteIDs),
+            enabled: result.profile.leftStripEnabled,
+            notify: false
+        )
+        persist(syncActive: false)
+        changed?()
+        schedule()
+    }
+
+    /// Saves multiple sprites in one pass (used by pack/profile imports), returning stored copies.
+    @discardableResult
+    func saveAll(_ values: [SpriteConfiguration]) -> [SpriteConfiguration] {
+        var stored: [SpriteConfiguration] = []
+        stored.reserveCapacity(values.count)
+        for var config in values {
+            if Self.migratesDesignsOnLoad, config.design == nil {
+                config.design = SpriteDesign.migrated(from: config, metric: knownMetric)
+            }
+            config.normalize()
+            if let index = sprites.firstIndex(where: { $0.id == config.id }) { sprites[index] = config }
+            else { sprites.append(config) }
+            stored.append(config)
+        }
+        persist(); changed?(); schedule()
+        return stored
+    }
+
     /// Saves `value` and returns it as stored (normalized, design pruned).
     @discardableResult
     func save(_ value: SpriteConfiguration) -> SpriteConfiguration {
@@ -268,6 +481,8 @@ final class MonitoringStore: ObservableObject {
     func remove(_ id: UUID) {
         removedSprite = sprites.first { $0.id == id }
         sprites.removeAll { $0.id == id }
+        let validIDs = Set(sprites.map(\.id))
+        for index in profiles.indices { profiles[index].normalize(validSpriteIDs: validIDs) }
         notice = "Removed \(removedSprite?.name ?? "sprite")."
         persist(); changed?(); schedule()
     }
@@ -294,22 +509,42 @@ final class MonitoringStore: ObservableObject {
         return result
     }
 
+    private func ensureActiveProfileExists() {
+        if profiles.isEmpty {
+            let fallback = MenuBarProfileEngine.synthesizeDefaultProfile(sprites: sprites, leftStrip: placement.snapshot)
+            profiles = [fallback]
+            activeProfileID = fallback.id
+        } else if activeProfileID == nil || !profiles.contains(where: { $0.id == activeProfileID }) {
+            activeProfileID = profiles[0].id
+        }
+    }
+
+    private func syncActiveProfileFromCurrentState() {
+        ensureActiveProfileExists()
+        guard let activeID = activeProfileID, let index = profiles.firstIndex(where: { $0.id == activeID }) else { return }
+        profiles[index] = MenuBarProfileEngine.syncActiveProfile(profiles[index], from: sprites, leftStrip: placement.snapshot)
+    }
+
     private func load() {
         guard FileManager.default.fileExists(atPath: configurationURL.path) else {
-            sprites = SpriteConfiguration.initial; migrateDesigns(backup: false); persist(); return
+            sprites = SpriteConfiguration.initial
+            let initialProfile = MenuBarProfileEngine.synthesizeDefaultProfile(sprites: sprites, leftStrip: placement.snapshot)
+            profiles = [initialProfile]
+            activeProfileID = initialProfile.id
+            migrateDesigns(backup: false)
+            persist(syncActive: false)
+            return
         }
         do {
-            let data = try Data(contentsOf: configurationURL)
-            let saved = try JSONDecoder().decode(Saved.self, from: data)
-            guard (1...Self.currentConfigurationVersion).contains(saved.version) else { throw CocoaError(.fileReadCorruptFile) }
-            mergeCatalog(saved.cachedMetrics ?? [])
-            var ids: Set<UUID> = []
-            sprites = saved.sprites.filter { ids.insert($0.id).inserted }.map { config in var value = config; value.normalize(); return value }
-            if saved.version < 2 {
-                if !sprites.contains(where: \.isBatteryItem) { sprites.append(.battery) }
-                persist()
-            }
+            let loaded = try MenuBarProfileEngine.loadConfiguration(from: configurationURL, leftStrip: placement.snapshot)
+            mergeCatalog(loaded.cachedMetrics)
+            sprites = loaded.sprites
+            profiles = loaded.profiles
+            activeProfileID = loaded.activeProfileID
             migrateDesigns(backup: true)
+            if loaded.migratedFromVersion != nil {
+                persist(syncActive: false)
+            }
         } catch {
             // Preserve the original bytes before allowing an edit to replace corrupt state.
             let backup = configurationURL.deletingPathExtension().appendingPathExtension("unreadable-\(Int(Date().timeIntervalSince1970)).json")
@@ -318,6 +553,9 @@ final class MonitoringStore: ObservableObject {
                 notice = "Could not read the saved sprites. The original file was preserved as \(backup.lastPathComponent)."
             } catch { notice = "Could not read or back up saved sprites. Changes will not be saved until the configuration file is repaired."; savingBlocked = true }
             sprites = []
+            let fallback = MenuBarProfileEngine.synthesizeDefaultProfile(sprites: [], leftStrip: placement.snapshot)
+            profiles = [fallback]
+            activeProfileID = fallback.id
         }
     }
     /// The battery drawn in the menu bar, from the same readings the boards use.
@@ -341,13 +579,21 @@ final class MonitoringStore: ObservableObject {
     }
 
     private var savingBlocked = false
-    private func persist() {
+    private func persist(syncActive: Bool = true) {
         guard !savingBlocked else { return }
+        if syncActive { syncActiveProfileFromCurrentState() }
         do {
             try FileManager.default.createDirectory(at: configurationURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let referenced = Set(sprites.flatMap(\.metricIDs))
-            try encoder.encode(Saved(sprites: sprites, cachedMetrics: catalog.filter { referenced.contains($0.id) })).write(to: configurationURL, options: .atomic)
+            let payload = MonitoringSavedConfiguration(
+                version: Self.currentConfigurationVersion,
+                sprites: sprites,
+                cachedMetrics: catalog.filter { referenced.contains($0.id) },
+                profiles: profiles,
+                activeProfileID: activeProfileID
+            )
+            try encoder.encode(payload).write(to: configurationURL, options: .atomic)
         } catch { notice = "Could not save sprites: \(error.localizedDescription)" }
     }
 

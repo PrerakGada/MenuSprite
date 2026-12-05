@@ -29,7 +29,8 @@ let package = Package(
         .target(name: "IslandKit"),
         .target(name: "AgentProtocol"),
         .target(name: "SpriteSpec", dependencies: ["SystemMonitoring", "AgentProtocol"]),
-        .executableTarget(name: "MenuSpriteCLI", dependencies: ["AgentProtocol"]),
+        .target(name: "SpriteSharing", dependencies: ["SystemMonitoring", "AgentProtocol", "SpriteSpec"]),
+        .executableTarget(name: "MenuSpriteCLI", dependencies: ["AgentProtocol", "SpriteSharing"]),
         .target(name: "NowPlayingBridge", linkerSettings: [.linkedFramework("AppKit")]),
         .executableTarget(name: "MenuSpritePowerHelper", dependencies: ["PowerControl"], swiftSettings: [.swiftLanguageMode(.v5)]),
         .executableTarget(name: "MenuSprite", dependencies: [
@@ -42,6 +43,7 @@ let package = Package(
             "IslandKit",
             "AgentProtocol",
             "SpriteSpec",
+            "SpriteSharing",
             "ProductFeedback",
             "AppUpdates",
             .product(name: "Sparkle", package: "Sparkle"),
@@ -56,6 +58,7 @@ let package = Package(
         .testTarget(name: "IslandKitTests", dependencies: ["IslandKit"]),
         .testTarget(name: "AgentProtocolTests", dependencies: ["AgentProtocol"]),
         .testTarget(name: "SpriteSpecTests", dependencies: ["SpriteSpec", "SystemMonitoring", "AgentProtocol"]),
+        .testTarget(name: "SpriteSharingTests", dependencies: ["SpriteSharing", "SpriteSpec", "SystemMonitoring", "AgentProtocol"]),
         .testTarget(name: "MenuSpriteCLITests", dependencies: ["MenuSpriteCLI", "AgentProtocol"])
     ]
 )
