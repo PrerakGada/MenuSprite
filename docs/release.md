@@ -1,6 +1,6 @@
 # Public Homebrew preview
 
-**Current: MenuSprite 0.6.0 Preview 1 (21), released 17 November 2026.**
+**Current: MenuSprite 0.6.4 Preview 1 (25), released 5 December 2026.** Updates itself in the app since 0.6.3.
 Signed and notarized for Apple Silicon Macs running macOS 26 or newer.
 
 ```sh
@@ -11,9 +11,9 @@ Update an existing Homebrew installation with `brew update`, then
 `brew upgrade --cask prerakgada/tap/menusprite`.
 
 - [Website and DMG installation guide](https://menusprite.prerakgada.in/#download)
-- [GitHub release and checksums](https://github.com/PrerakGada/menusprite-releases/releases/tag/v0.6.0-preview.1)
+- [GitHub release and checksums](https://github.com/PrerakGada/menusprite-releases/releases/tag/v0.6.4-preview.1)
 - [Homebrew cask](https://github.com/PrerakGada/homebrew-tap/blob/main/Casks/menusprite.rb)
-- [Full 0.6.0 verification record](release-0.6.0.md) · [0.5.9](release-0.5.9.md) · [0.5.8](release-0.5.8.md) · [0.5.7](release-0.5.7.md) · [0.5.6](release-0.5.6.md) · [0.5.5](release-0.5.5.md)
+- [Full 0.6.4 verification record](release-0.6.4.md) · [0.6.2](release-0.6.2.md) · [0.6.1](release-0.6.1.md) · [0.6.0](release-0.6.0.md) · [0.5.9](release-0.5.9.md) · [0.5.8](release-0.5.8.md) · [0.5.7](release-0.5.7.md) · [0.5.6](release-0.5.6.md) · [0.5.5](release-0.5.5.md)
 - [Historical 0.4.0 release](release-0.4.0.md)
 
 ## Public scope
@@ -27,8 +27,8 @@ Charge limit, discharge, Low Power Mode, the MagSafe light, fan control and clos
 keep-awake are included. They need MenuSprite's power helper, which ships inside the app,
 stays off until you choose Turn on power controls, and runs only after you allow MenuSprite
 in System Settings → General → Login Items & Extensions (macOS asks for an administrator
-password there). Work & Clients stays excluded. No claim of capture, clipboard,
-marketplace or sharing. Per-process Power is CPU-energy-derived. Sensors vary by Mac.
+password there). Work & Clients stays excluded. `.menusprite` sharing and the Discover page ship since
+0.6.4, as do the Settings left on by another app; no claim of capture, clipboard history or a marketplace. Per-process Power is CPU-energy-derived. Sensors vary by Mac.
 
 This is the owner's `prerakgada/tap` preview, not the official Homebrew Cask catalog.
 Only public metadata and binaries go to the separate download repository; native
