@@ -4,6 +4,21 @@
 <dict>
 	<key>CFBundleDisplayName</key>
 	<string>MenuSprite</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>MenuSprite Document</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>in.prerakgada.menusprite.document</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleExecutable</key>
 	<string>MenuSprite</string>
 	<key>CFBundleIconFile</key>
@@ -15,9 +30,22 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.6.3</string>
+	<string>0.6.4</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLName</key>
+			<string>in.prerakgada.MenuSprite.url</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>menusprite</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleVersion</key>
-	<string>24</string>
+	<string>25</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
 	<key>LSUIElement</key>
@@ -26,6 +54,8 @@
 	<string>After MenuSprite switches your Claude account, it types a continue line into the iTerm2 sessions where Claude Code stopped at a usage limit, so they carry on instead of waiting for the reset. Nothing is read from the terminal.</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>The Volume mixer changes an app's volume by passing that app's sound through MenuSprite as it plays. Only apps whose volume or output you change are included, and audio is never recorded or kept.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>MenuSprite shows whether Bluetooth is on, which devices are connected and their batteries, and connects or disconnects them when you click. Nothing is scanned for or sent anywhere.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>MenuSprite shows your upcoming events in the Dynamic Island. It only reads your calendars, and your events never leave this Mac.</string>
 	<key>NSCameraUsageDescription</key>
@@ -38,8 +68,6 @@
 	<string>MenuSprite watches the folder you chose for downloads so the Dynamic Island can show their progress and say when they finish. It reads only file names, sizes and dates, and nothing leaves your Mac.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
-	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>MenuSprite shows whether Bluetooth is on, which devices are connected and their batteries, and connects or disconnects them when you click. Nothing is scanned for or sent anywhere.</string>
 	<key>NSLocationUsageDescription</key>
 	<string>macOS shows Wi-Fi network names only to apps with Location access. MenuSprite uses it for the Wi-Fi sprite and board and never reads where you are.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
@@ -70,5 +98,31 @@
 	<integer>3600</integer>
 	<key>SUVerifyUpdateBeforeExtraction</key>
 	<true/>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.json</string>
+				<string>public.text</string>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>MenuSprite Sprite or Profile</string>
+			<key>UTTypeIdentifier</key>
+			<string>in.prerakgada.menusprite.document</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>menusprite</string>
+				</array>
+				<key>public.mime-type</key>
+				<array>
+					<string>application/vnd.menusprite+json</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
 </dict>
 </plist>
