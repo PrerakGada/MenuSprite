@@ -197,14 +197,21 @@ public enum AppUpdateBundleKeys {
 
 /// Decides whether this launch is allowed to instantiate and start the real Sparkle updater.
 public enum AppUpdateGating {
+    public static let releaseChannelKey = "MenuSpriteReleaseChannel"
+    public static let publicReleaseChannel = "public-preview"
     /// True ONLY for ordinary interactive launches of an installed `.app` bundle outside `.build/`
     /// and outside test/headless/render/validate/measure/diagnostic invocations.
     public static func usesRealUpdater(
         bundleURL: URL,
         arguments: [String],
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        releaseChannel: String? = Bundle.main.object(forInfoDictionaryKey: releaseChannelKey) as? String
     ) -> Bool {
         guard bundleURL.pathExtension == "app" else { return false }
+        // Only a public build (`build-native.sh --public-preview` writes the channel) updates itself. A personal
+        // development build installed in ~/Applications would otherwise take the public build on its next quit,
+        // trading its signing identity and local-only features for the public ones (seen 5 Dec, before 0.6.4).
+        guard releaseChannel == publicReleaseChannel else { return false }
         let components = bundleURL.standardizedFileURL.pathComponents
         if components.contains(".build") { return false }
         if environment["XCTestConfigurationFilePath"] != nil || environment["XCTestBundlePath"] != nil {
@@ -221,7 +228,7 @@ public enum AppUpdateGating {
 @MainActor
 public final class DisabledAppUpdater: AppUpdateControlling {
     public static let shared = DisabledAppUpdater()
-    public nonisolated static let defaultReason = "Updates are off in this build. Only the installed app checks for them."
+    public nonisolated static let defaultReason = "Updates are off in this build. Only the public download of MenuSprite checks for them."
 
     public let unavailableReason: String?
     public let currentVersionDescription: String

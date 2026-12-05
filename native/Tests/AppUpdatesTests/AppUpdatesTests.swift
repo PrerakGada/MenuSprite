@@ -93,21 +93,26 @@ struct AppUpdatesTests {
         let bareExecutable = URL(fileURLWithPath: "/Users/example/MenuSprite/native/.build/debug/MenuSprite")
 
         // Real launches allowed
-        #expect(AppUpdateGating.usesRealUpdater(bundleURL: installedApp, arguments: ["MenuSprite"], environment: [:]))
-        #expect(AppUpdateGating.usesRealUpdater(bundleURL: userApp, arguments: ["MenuSprite", "--background"], environment: [:]))
-        #expect(AppUpdateGating.usesRealUpdater(bundleURL: installedApp, arguments: ["MenuSprite", "-psn_0_99123"], environment: [:]))
+        #expect(AppUpdateGating.usesRealUpdater(bundleURL: installedApp, arguments: ["MenuSprite"], environment: [:], releaseChannel: "public-preview"))
+        #expect(AppUpdateGating.usesRealUpdater(bundleURL: userApp, arguments: ["MenuSprite", "--background"], environment: [:], releaseChannel: "public-preview"))
+        #expect(AppUpdateGating.usesRealUpdater(bundleURL: installedApp, arguments: ["MenuSprite", "-psn_0_99123"], environment: [:], releaseChannel: "public-preview"))
 
         // Non-installed / build / bare executables blocked
-        #expect(!AppUpdateGating.usesRealUpdater(bundleURL: buildApp, arguments: ["MenuSprite"], environment: [:]))
-        #expect(!AppUpdateGating.usesRealUpdater(bundleURL: publicPreviewBuildApp, arguments: ["MenuSprite"], environment: [:]))
-        #expect(!AppUpdateGating.usesRealUpdater(bundleURL: bareExecutable, arguments: ["MenuSprite"], environment: [:]))
+        #expect(!AppUpdateGating.usesRealUpdater(bundleURL: buildApp, arguments: ["MenuSprite"], environment: [:], releaseChannel: "public-preview"))
+        #expect(!AppUpdateGating.usesRealUpdater(bundleURL: publicPreviewBuildApp, arguments: ["MenuSprite"], environment: [:], releaseChannel: "public-preview"))
+        #expect(!AppUpdateGating.usesRealUpdater(bundleURL: bareExecutable, arguments: ["MenuSprite"], environment: [:], releaseChannel: "public-preview"))
 
         // Test environment blocked
         #expect(!AppUpdateGating.usesRealUpdater(
             bundleURL: installedApp,
             arguments: ["MenuSprite"],
-            environment: ["XCTestConfigurationFilePath": "/tmp/test.xctestconfiguration"]
+            environment: ["XCTestConfigurationFilePath": "/tmp/test.xctestconfiguration"],
+            releaseChannel: "public-preview"
         ))
+
+        // A personal development build (no public channel) never updates itself, even when installed.
+        #expect(!AppUpdateGating.usesRealUpdater(bundleURL: installedApp, arguments: ["MenuSprite"], environment: [:], releaseChannel: nil))
+        #expect(!AppUpdateGating.usesRealUpdater(bundleURL: installedApp, arguments: ["MenuSprite"], environment: [:], releaseChannel: "development"))
 
         // Every diagnostic / render / validate / measure / isolated mode blocked
         for flag in [
@@ -118,7 +123,8 @@ struct AppUpdatesTests {
             #expect(!AppUpdateGating.usesRealUpdater(
                 bundleURL: installedApp,
                 arguments: ["MenuSprite", flag, "/tmp/out"],
-                environment: [:]
+                environment: [:],
+                releaseChannel: "public-preview"
             ), "Expected \(flag) to disable real Sparkle updater")
         }
     }
