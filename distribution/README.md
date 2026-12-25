@@ -14,7 +14,7 @@ brew install --cask prerakgada/tap/menusprite
 open -a MenuSprite
 ```
 
-Or [download the signed, notarized DMG](https://github.com/PrerakGada/menusprite-releases/releases/download/v0.6.4-preview.1/MenuSprite-0.6.4-preview.1-arm64-installer3.dmg):
+Or [download the signed, notarized DMG](https://github.com/PrerakGada/menusprite-releases/releases/download/v0.6.5-preview.1/MenuSprite-0.6.5-preview.1-arm64-installer3.dmg):
 
 1. Open the downloaded disk image.
 2. Drag **MenuSprite** onto the **Applications** shortcut in the installer window.
@@ -27,7 +27,7 @@ automatically (manageable in Settings → Updates or **Check for Updates…**),
 or you can update anytime with `brew upgrade --cask prerakgada/tap/menusprite`.
 
 The ZIP remains available for Homebrew, in-app updates, and existing download links.
-Both formats contain the same 0.6.4 (25) app.
+Both formats contain the same 0.6.5 (26) app.
 
 ## Public preview
 
