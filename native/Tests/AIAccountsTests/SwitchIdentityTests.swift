@@ -114,3 +114,90 @@ private struct IdentitySandbox {
     #expect(box.access(box.paths.claudeLiveService) == "b")
     #expect(await usage.forcedActive == 1)
 }
+
+// MARK: - Dead saved copies
+
+private actor SavedLoginUsage: UsageFetching {
+    let problem: UsageError?
+    private(set) var checked: [String] = []
+    init(_ problem: UsageError?) { self.problem = problem }
+    func activeUsage(_ provider: AIProvider, force: Bool) async -> Result<UsageSnapshot, UsageError> { .failure(.notLoggedIn) }
+    func savedUsage(_ provider: AIProvider, email: String, force: Bool) async -> Result<UsageSnapshot, UsageError> { .failure(.notLoggedIn) }
+    func checkSavedLogin(_ provider: AIProvider, email: String) async -> UsageError? { checked.append(email); return problem }
+    func invalidate(_ provider: AIProvider) async {}
+}
+
+@Test func switchToAnExpiredSavedClaudeLoginChangesNothing() async throws {
+    let box = IdentitySandbox(); defer { box.cleanup() }
+    try box.prepare()
+    let before = box.keychain.snapshot
+    let state = try Data(contentsOf: box.paths.claudeState)
+    let usage = SavedLoginUsage(.sessionExpired)
+    let http = box.profileServer { UsageFixtures.response(200, ["account": ["email": "a@example.com"]]) }
+    let switcher = AccountSwitcher(paths: box.paths, keychain: box.keychain, usage: usage, http: http, gate: CredentialGate())
+    await #expect(throws: SwitchingError.claudeSessionExpired("b@example.com")) {
+        try await switcher.switchAccount(.claude, to: "b@example.com")
+    }
+    #expect(await usage.checked == ["b@example.com"])
+    #expect(box.keychain.snapshot == before)
+    #expect(try Data(contentsOf: box.paths.claudeState) == state)
+    #expect(try switcher.loadConfig().active(.claude)?.email == "a@example.com")
+}
+
+@Test func switchProceedsWhenTheSavedClaudeLoginCannotBeChecked() async throws {
+    let box = IdentitySandbox(); defer { box.cleanup() }
+    try box.prepare()
+    let http = box.profileServer { UsageFixtures.response(200, ["account": ["email": "a@example.com"]]) }
+    let switcher = AccountSwitcher(paths: box.paths, keychain: box.keychain, usage: SavedLoginUsage(.connectionFailed), http: http, gate: CredentialGate())
+    _ = try await switcher.switchAccount(.claude, to: "b@example.com")
+    #expect(box.access(box.paths.claudeLiveService) == "b")
+}
+
+// MARK: - Keeping the saved copy current
+
+@Test func aRenewedLiveLoginReplacesItsSavedCopyOnce() async throws {
+    let box = IdentitySandbox(); defer { box.cleanup() }
+    try box.prepare()
+    let http = box.profileServer { UsageFixtures.response(200, ["account": ["email": "a@example.com"]]) }
+    let switcher = AccountSwitcher(paths: box.paths, keychain: box.keychain, http: http, gate: CredentialGate())
+    let known = try await switcher.updateSavedClaudeLogin(known: nil)
+    #expect(known != nil)
+    #expect(box.access(box.savedA) == "a-rotated")
+    // The state file names b@, whose own copy must not receive a@'s tokens.
+    #expect(box.access(box.savedB) == "b")
+    #expect(box.access(box.paths.claudeLiveService) == "a-rotated")
+    #expect(try await switcher.updateSavedClaudeLogin(known: known) == known)
+    #expect(try await switcher.updateSavedClaudeLogin(known: nil) == known)
+    #expect(http.requests.count == 1)
+}
+
+@Test func signingInToAnotherAccountInClaudeCodeKeepsBothSavedCopiesUsable() async throws {
+    let box = IdentitySandbox(); defer { box.cleanup() }
+    try box.prepare()
+    let http = FakeTransport { request, _ in
+        let email = request.headers["Authorization"] == "Bearer a-rotated" ? "a@example.com" : "b@example.com"
+        return UsageFixtures.response(200, ["account": ["email": email]])
+    }
+    let switcher = AccountSwitcher(paths: box.paths, keychain: box.keychain, http: http, gate: CredentialGate())
+    let known = try await switcher.updateSavedClaudeLogin(known: nil)
+    // `/login` in Claude Code replaces the live item without telling MenuSprite.
+    try box.keychain.writePassword(service: box.paths.claudeLiveService, account: box.paths.keychainAccount, value: identityBlob("b-login"))
+    _ = try await switcher.updateSavedClaudeLogin(known: known)
+    #expect(box.access(box.savedA) == "a-rotated")
+    #expect(box.access(box.savedB) == "b-login")
+    #expect(try switcher.loadConfig().active(.claude)?.email == "b@example.com")
+}
+
+@Test func anUnlistedOrUnconfirmedLiveLoginIsNotSavedInTheBackground() async throws {
+    let box = IdentitySandbox(); defer { box.cleanup() }
+    try box.prepare()
+    let before = box.keychain.snapshot
+    let stranger = box.profileServer { UsageFixtures.response(200, ["account": ["email": "new@example.com"]]) }
+    _ = try await AccountSwitcher(paths: box.paths, keychain: box.keychain, http: stranger, gate: CredentialGate()).updateSavedClaudeLogin(known: nil)
+    #expect(box.keychain.snapshot == before)
+    let offline = box.profileServer { throw OfflineError() }
+    await #expect(throws: SwitchingError.self) {
+        try await AccountSwitcher(paths: box.paths, keychain: box.keychain, http: offline, gate: CredentialGate()).updateSavedClaudeLogin(known: nil)
+    }
+    #expect(box.keychain.snapshot == before)
+}

@@ -73,6 +73,7 @@ final class AccountsStore: ObservableObject {
     private var loadTask: Task<Void, Never>?
     private var autoReloadTask: Task<Void, Never>?
     private var autoSwitchTask: Task<Void, Never>?
+    private var savedLoginTask: Task<Void, Never>?
     private var signInTasks: [AIProvider: Task<Void, Never>] = [:]
     private var lastAutoAttempt: [AIProvider: Date] = [:]
     private let walls = ClaudeWallScanner()
@@ -390,6 +391,32 @@ final class AccountsStore: ObservableObject {
 
     func cancelSignIn(_ provider: AIProvider) { signInTasks[provider]?.cancel() }
 
+    // MARK: Saved logins
+
+    private static let savedLoginCheck: TimeInterval = 60
+    private static let savedLoginRetry: TimeInterval = 300
+
+    /// Keeps the signed-in Claude account's saved copy in step with Claude Code, whether or not
+    /// auto-switch is on, so switching back to it later does not ask for a new sign-in.
+    func startSavedLoginUpdates() {
+        guard savedLoginTask == nil else { return }
+        let switcher = self.switcher
+        savedLoginTask = Task { [weak self] in
+            var known: String?
+            while !Task.isCancelled {
+                var wait = Self.savedLoginCheck
+                do {
+                    guard let store = self else { return }
+                    // A switch or sign-in in progress saves the login itself.
+                    if !store.busy.contains(.claude), store.signInTasks[.claude] == nil {
+                        do { known = try await switcher.updateSavedClaudeLogin(known: known) } catch { wait = Self.savedLoginRetry }
+                    }
+                }
+                try? await Task.sleep(for: .seconds(wait))
+            }
+        }
+    }
+
     // MARK: Auto-switch
 
     /// Checks usage every five minutes, every minute once a window passes 90%, and at once when a
@@ -494,6 +521,8 @@ final class AccountsStore: ObservableObject {
         autoReloadTask = nil
         autoSwitchTask?.cancel()
         autoSwitchTask = nil
+        savedLoginTask?.cancel()
+        savedLoginTask = nil
         resumeTask?.cancel()
         resumeTask = nil
         loadTask?.cancel()
@@ -527,9 +556,13 @@ final class AccountsStore: ObservableObject {
             guard wall || AutoSwitchPolicy.isExhausted(activeUsage, threshold: AutoSwitchPolicy.switchPoint(config.autoSwitchThreshold, for: activeUsage)) else { continue }
             if let last = lastAutoAttempt[provider], Date().timeIntervalSince(last) < AutoSwitchPolicy.cooldown { continue }
             var candidates: [String: UsageSnapshot] = [:]
+            // Unknown usage still allows a switch; a login that needs signing in again does not.
+            var expired: Set<String> = []
             for account in config.accounts(for: provider) where account.email != activeEmail && overview.savedCredentials.contains(account.id) {
-                if case .success(let snapshot) = await usageSource.savedUsage(provider, email: account.email, force: false) {
-                    candidates[account.email] = snapshot
+                switch await usageSource.savedUsage(provider, email: account.email, force: false) {
+                case .success(let snapshot): candidates[account.email] = snapshot
+                case .failure(.sessionExpired): expired.insert(account.email)
+                case .failure: break
                 }
             }
             let now = Date()
@@ -537,7 +570,7 @@ final class AccountsStore: ObservableObject {
                 provider: provider, enabled: true, threshold: config.autoSwitchThreshold,
                 claudeSwitcherRunning: Self.claudeSwitcherIsRunning(), activeEmail: activeEmail, activeUsage: activeUsage,
                 lastAttempt: lastAutoAttempt[provider], now: now, accounts: config.accounts, usage: candidates,
-                hasCredential: { overview.savedCredentials.contains($0.id) }, hitWall: wall)
+                hasCredential: { overview.savedCredentials.contains($0.id) && !expired.contains($0.email) }, hitWall: wall)
             let time = now.formatted(date: .omitted, time: .shortened)
             switch decision {
             case .switchTo(let email):

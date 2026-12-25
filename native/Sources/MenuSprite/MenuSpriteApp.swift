@@ -179,7 +179,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             // Render harnesses draw and exit; they must not grab the shortcut or hold the Mac awake.
             if !arguments.contains(where: { $0.hasPrefix("--") && $0.hasSuffix("-render") }) { powerStore.startKeepAwakeServices() }
             startIsland(accounts: accounts)
-            if !arguments.contains(where: { $0.hasPrefix("--") && ($0.hasSuffix("-render") || $0.hasPrefix("--render-")) }) { startAgentServer() }
+            if !arguments.contains(where: { $0.hasPrefix("--") && ($0.hasSuffix("-render") || $0.hasPrefix("--render-")) }) {
+                startAgentServer()
+                accounts.startSavedLoginUpdates()
+            }
             sparkleUpdater?.start()
         }
         if evidenceDirectory == nil { monitoringStore.start() }

@@ -222,6 +222,9 @@ public protocol UsageFetching: Sendable {
     func activeUsage(_ provider: AIProvider, force: Bool) async -> Result<UsageSnapshot, UsageError>
     /// Usage for a switcher-saved copy. May rotate its token and write it back to that saved copy only.
     func savedUsage(_ provider: AIProvider, email: String, force: Bool) async -> Result<UsageSnapshot, UsageError>
+    /// Whether a switcher-saved copy can still be signed in with, renewing it when it is due; nil when
+    /// nothing is wrong. `sessionExpired` means only signing in again helps.
+    func checkSavedLogin(_ provider: AIProvider, email: String) async -> UsageError?
     /// Forget cached results for a provider, e.g. right after a switch.
     func invalidate(_ provider: AIProvider) async
     /// ⌘R: the Auto refresh interval starts again from its shortest wait.
@@ -240,6 +243,11 @@ public protocol UsageFetching: Sendable {
 extension UsageFetching {
     /// When the live login's cached figures for these providers go stale; nil when unknown.
     public func nextLiveRefreshDate(_ providers: [AIProvider]) async -> Date? { nil }
+
+    public func checkSavedLogin(_ provider: AIProvider, email: String) async -> UsageError? {
+        if case .failure(let error) = await savedUsage(provider, email: email, force: true) { return error }
+        return nil
+    }
 }
 
 public extension UsageFetching {

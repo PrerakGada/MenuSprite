@@ -117,6 +117,8 @@ public actor UsageService: UsageFetching {
     private var pacers: [Key: UsageAutoPacer] = [:]
     private var liveOwner: (fingerprint: String, email: String?, at: Date)?
     private var inFlight: [Key: Task<Result<UsageSnapshot, UsageError>, Never>] = [:]
+    /// Renewals under way, by the fingerprint of the token pair being spent.
+    private var claudeRefreshes: [String: Task<(credential: ClaudeCredential, persisted: Bool), any Error>] = [:]
     private var claudeStateStamp: (modified: Date, size: Int, email: String?)?
 
     public init(paths: AIAccountPaths = .standard, keychain: any KeychainStoring = SystemKeychain(),
@@ -149,6 +151,43 @@ public actor UsageService: UsageFetching {
             return await activeUsage(provider, force: force)
         }
         return await coalesced(Key(provider: provider, source: .saved(email)), force: force)
+    }
+
+    /// Asks the profile endpoint rather than the usage one, which is often rate limited: a cooldown there
+    /// would let a dead login through.
+    public func checkSavedLogin(_ provider: AIProvider, email: String) async -> UsageError? {
+        guard AIAccountPaths.isUsableEmail(email) else { return .notLoggedIn }
+        guard provider == .claude else {
+            if case .failure(let error) = await savedUsage(provider, email: email, force: true) { return error }
+            return nil
+        }
+        // As in `savedUsage`: the live account's saved copy can hold a refresh token the CLI has spent.
+        if let live = await liveEmail(.claude), live.caseInsensitiveCompare(email) == .orderedSame { return nil }
+        let source = Source.saved(email)
+        for _ in 0..<2 {
+            do {
+                guard let credential = try Self.readClaude(source, paths: paths, keychain: keychain) else { return .notLoggedIn }
+                if !credential.expires(within: Self.refreshWindow, now: now()) {
+                    // A login without the profile scope is refused by the endpoint however healthy it is.
+                    guard credential.canReadUsage else { return nil }
+                    switch await ClaudeProfileAPI.answer(credential, http: http) {
+                    case .email: return nil
+                    case .failed: return .connectionFailed
+                    case .rejected: break
+                    }
+                }
+                guard let refreshToken = credential.refreshToken else { return .sessionExpired }
+                let refreshed = try await refreshClaude(credential, refreshToken: refreshToken, source: source)
+                return refreshed.persisted ? nil : .keychainUnavailable("the renewed login for \(email) could not be saved.")
+            } catch UsageError.credentialsChanged {
+                continue
+            } catch let error as UsageError {
+                return error
+            } catch {
+                return .keychainUnavailable(error.localizedDescription)
+            }
+        }
+        return .credentialsChanged
     }
 
     public func invalidate(_ provider: AIProvider) {
@@ -371,7 +410,18 @@ public actor UsageService: UsageFetching {
 
     // MARK: - Token rotation
 
+    /// One renewal per token pair at a time. A refresh token is single-use, so a second caller (the board
+    /// loading usage while a switch checks the same account) would be told the session had expired.
     private func refreshClaude(_ credential: ClaudeCredential, refreshToken: String, source: Source) async throws -> (credential: ClaudeCredential, persisted: Bool) {
+        let fingerprint = credential.tokenFingerprint
+        if let running = claudeRefreshes[fingerprint] { return try await running.value }
+        let task = Task { try await self.spendClaudeRefreshToken(credential, refreshToken: refreshToken, source: source) }
+        claudeRefreshes[fingerprint] = task
+        defer { claudeRefreshes[fingerprint] = nil }
+        return try await task.value
+    }
+
+    private func spendClaudeRefreshToken(_ credential: ClaudeCredential, refreshToken: String, source: Source) async throws -> (credential: ClaudeCredential, persisted: Bool) {
         let response = try await send(ClaudeUsageAPI.refreshRequest(refreshToken: refreshToken))
         let tokens: ClaudeTokenResponse
         do {
