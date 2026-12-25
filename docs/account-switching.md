@@ -52,7 +52,10 @@ damaged file is reported and never overwritten.
 Every mutation runs inside `CredentialGate.shared`, so a token write-back from usage
 collection can never land in an item a switch just replaced.
 
-**Claude.** Nothing is touched until the target's list entry and a parseable saved copy exist.
+**Claude.** Nothing is touched until the target's list entry and a parseable saved copy exist, and that
+copy still works: `UsageService.checkSavedLogin` renews it when it is near expiry, otherwise asks the
+profile endpoint, and renews it if refused. A login whose refresh token is rejected refuses the switch,
+so Claude Code is never moved onto a dead login. Being unable to ask does not stop the switch.
 The signed-in login is identified by an identical saved copy (exact tokens). Otherwise MenuSprite
 asks Anthropic's OAuth profile endpoint (`GET api.anthropic.com/api/oauth/profile`, `account.email`)
 whose login it is, because `~/.claude.json` can still name a previous account after Claude Code
@@ -86,6 +89,17 @@ or `codex login -c 'cli_auth_credentials_store="file"'`, polls the live store ev
 5 minutes (cancellable) and saves the new login once a different token appears. Nothing is logged
 out or deleted first; for Claude, a same-email change waits 10 s for the profile to follow.
 
+## Saved copies stay current
+
+Claude's refresh tokens are single-use, so the copy made at a switch dies the first time Claude Code
+renews that login. It used to be replaced only by the next switch made in MenuSprite; a `/login` to another
+account in Claude Code left the old account with a dead copy. While MenuSprite runs it now compares the
+live login with the last one it dealt with every 60 s (one keychain read) and, when the tokens changed,
+confirms the owner with Anthropic and writes that account's saved copy (`updateSavedClaudeLogin`). Only
+accounts already in the list are written; a failed check is retried after five minutes. This runs with
+auto-switch off too. A login still ends when Anthropic's own refresh-token lifetime does (about 30 days);
+then only signing in again helps.
+
 ## Running sessions after a switch
 
 - **Claude Code** caches its keychain read for 30 seconds (`ltn=30000` beside the credential
@@ -99,7 +113,7 @@ out or deleted first; for Claude, a same-email change waits 10 s for the profile
 
 Same rules as the switcher: when a provider's flag is on and the active account's session or
 weekly window reaches `auto_switch_threshold` (100%), switch to the first other saved account
-whose usage is known and below it, else one whose usage is unknown. Model-scoped limits (Sonnet,
+whose usage is known and below it, else one whose usage is unknown (never one whose saved login has expired). Model-scoped limits (Sonnet,
 Fable, Spark) never trigger it. Checks run every 300 s with a 60 s cooldown, read cached usage, and
 fetch other accounts only after the active one is exhausted. The flag is the shared one in
 `accounts.json`. **While Claude Switcher is running MenuSprite never auto-switches**, so the two

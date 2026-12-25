@@ -13,6 +13,8 @@ public enum SwitchingError: Error, Sendable, Equatable, LocalizedError {
     case activeAccountRemoval(AIProvider, String)
     case codexKeyringMode
     case codexSessionExpired(String)
+    case claudeSessionExpired(String)
+    case savedLoginNotRenewed(String)
     case cliNotFound(AIProvider)
     case unsupportedProvider(AIProvider)
     case configUnreadable(String)
@@ -45,6 +47,8 @@ public enum SwitchingError: Error, Sendable, Equatable, LocalizedError {
         case .codexKeyringMode:
             #"Codex keyring credential storage is not supported yet. Set cli_auth_credentials_store = "file" in ~/.codex/config.toml and run codex login."#
         case .codexSessionExpired(let email): "The saved Codex session for \(email) expired. Use Add account… to sign in again."
+        case .claudeSessionExpired(let email): "The saved Claude login for \(email) has expired, so nothing was changed. Use Add account… to sign in to it again."
+        case .savedLoginNotRenewed(let reason): "\(reason) Nothing was switched."
         case .cliNotFound(let provider):
             switch provider {
             case .claude: "Claude Code (claude) was not found."
@@ -193,6 +197,17 @@ public struct AccountSwitcher: Sendable {
         switch provider {
         case .claude:
             let identity = await confirmLiveClaudeIdentity()
+            if let usage, savedCredential(.claude, email: email) != nil {
+                // Outside the gate for the same reason as Codex below. Installing a dead copy would sign
+                // Claude Code out, so it is refused while the current login is still in place. Being unable
+                // to ask (offline, server error) proves nothing about the login and does not stop the switch.
+                switch await usage.checkSavedLogin(.claude, email: email) {
+                case .sessionExpired?: throw SwitchingError.claudeSessionExpired(email)
+                case .keychainUnavailable(let reason)?:
+                    throw SwitchingError.savedLoginNotRenewed("Keychain unavailable: \(reason)")
+                default: break
+                }
+            }
             return try await gate.run { try self.switchClaude(to: email, identity: identity) }
         case .codex:
             guard !codexUsesKeyring() else { throw SwitchingError.codexKeyringMode }
@@ -340,6 +355,32 @@ public struct AccountSwitcher: Sendable {
         if provider == .codex, codexUsesKeyring() { throw SwitchingError.codexKeyringMode }
         let identity: LiveClaudeIdentity? = if provider == .claude { await confirmLiveClaudeIdentity() } else { nil }
         return try await gate.run { try self.importLiveLogin(provider, identity: identity) }
+    }
+
+    /// Copies the live Claude login over its account's saved copy once Claude Code has renewed it or
+    /// `/login` replaced it. Refresh tokens are single-use, so a copy taken at the last switch is dead after
+    /// the next renewal, and a later `/login` to another account would leave nothing that still works.
+    /// Only accounts already in the list are written, and only once Anthropic has confirmed the owner.
+    ///
+    /// - Parameter known: the fingerprint returned last time; an unchanged login costs one keychain read.
+    /// - Returns: the fingerprint now dealt with, or nil when there was nothing usable to look at.
+    public func updateSavedClaudeLogin(known: String?) async throws -> String? {
+        guard http != nil, let credential = try readLiveClaude().flatMap(ClaudeCredential.init(json:)) else { return nil }
+        let fingerprint = credential.tokenFingerprint
+        if fingerprint == known { return fingerprint }
+        let config = try loadConfig()
+        if exactSavedOwner(of: credential, config: config) != nil { return fingerprint }
+        // Nobody can be asked about an expired token; Claude Code renews it the next time it runs.
+        guard !config.accounts(for: .claude).isEmpty, !credential.expires(within: 0) else { return nil }
+        let identity = await confirmLiveClaudeIdentity()
+        switch identity {
+        case .verified(let confirmed, let email)?:
+            guard config.account(.claude, email: email) != nil else { return confirmed }
+            _ = try await gate.run { try self.importLiveLogin(.claude, identity: identity) }
+            return confirmed
+        case .unconfirmed(let reason)?: throw SwitchingError.liveIdentityUnconfirmed(reason)
+        case .expired?, nil: return nil
+        }
     }
 
     func importLiveLogin(_ provider: AIProvider, identity: LiveClaudeIdentity? = nil) throws -> SwitcherAccount {

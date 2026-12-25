@@ -528,3 +528,62 @@ private func snapshot(session: Double, weekly: Double = 10, resetsIn: TimeInterv
     // Providers the menu bar is not showing never set its wake time.
     #expect(await service.nextLiveRefreshDate([.codex]) == nil)
 }
+
+// MARK: - Checking a saved login before a switch
+
+private func savedLoginSandbox(expiresIn: TimeInterval) throws -> (box: UsageSandbox, service: String) {
+    let box = UsageSandbox()
+    try box.setClaudeState(email: "developer@example.com")
+    try box.setLiveClaude(UsageFixtures.claudeCredential(access: "live-access", refresh: "live-refresh"))
+    let service = box.paths.savedService(.claude, email: "secondary@example.com")
+    try box.keychain.writePassword(service: service, account: "testuser",
+                                   value: UsageFixtures.claudeCredential(access: "saved-access", refresh: "saved-refresh", expiresIn: expiresIn))
+    return (box, service)
+}
+
+@Test func aSpentSavedClaudeLoginIsReportedExpiredAndLeftAlone() async throws {
+    for expiresIn in [-60.0, 3_600] {
+        let (box, _) = try savedLoginSandbox(expiresIn: expiresIn); defer { box.cleanup() }
+        let before = box.keychain.snapshot
+        let http = FakeTransport { request, _ in
+            request.method == "POST" ? UsageFixtures.response(400, ["error": "invalid_grant"]) : UsageFixtures.response(401)
+        }
+        #expect(await box.service(http).checkSavedLogin(.claude, email: "secondary@example.com") == .sessionExpired)
+        #expect(box.keychain.snapshot == before)
+    }
+}
+
+@Test func anExpiredButRenewableSavedClaudeLoginIsRenewedByTheCheck() async throws {
+    let (box, service) = try savedLoginSandbox(expiresIn: -60); defer { box.cleanup() }
+    let http = FakeTransport { _, _ in UsageFixtures.tokenGrant("saved-access-2", refresh: "saved-refresh-2", expiresIn: 3_600) }
+    #expect(await box.service(http).checkSavedLogin(.claude, email: "secondary@example.com") == nil)
+    #expect(http.requests.map(\.method) == ["POST"])
+    #expect(ClaudeCredential(json: try #require(box.keychain.snapshot[service]?.value))?.refreshToken == "saved-refresh-2")
+    #expect(box.liveClaude()?.accessToken == "live-access")
+}
+
+@Test func aHealthySavedClaudeLoginIsCheckedWithoutSpendingItsRefreshToken() async throws {
+    let (box, _) = try savedLoginSandbox(expiresIn: 3_600); defer { box.cleanup() }
+    let http = FakeTransport { _, _ in UsageFixtures.response(200, ["account": ["email": "secondary@example.com"]]) }
+    #expect(await box.service(http).checkSavedLogin(.claude, email: "secondary@example.com") == nil)
+    #expect(await box.service(http).checkSavedLogin(.claude, email: "developer@example.com") == nil)
+    #expect(http.requests.map(\.method) == ["GET"])
+    let offline = FakeTransport { _, _ in throw OfflineError() }
+    #expect(await box.service(offline).checkSavedLogin(.claude, email: "secondary@example.com") == .connectionFailed)
+}
+
+@Test func aCheckDuringAUsageLoadSharesOneRenewal() async throws {
+    let (box, service) = try savedLoginSandbox(expiresIn: -60); defer { box.cleanup() }
+    let http = FakeTransport(delay: .milliseconds(100)) { request, _ in
+        guard request.method == "POST" else { return UsageFixtures.response(200, UsageFixtures.claudeUsageBody()) }
+        return UsageFixtures.tokenGrant("saved-access-2", refresh: "saved-refresh-2", expiresIn: 3_600)
+    }
+    let usage = box.service(http)
+    async let loaded = usage.savedUsage(.claude, email: "secondary@example.com", force: true)
+    async let checked = usage.checkSavedLogin(.claude, email: "secondary@example.com")
+    let (result, problem) = await (loaded, checked)
+    #expect((try? result.get()) != nil)
+    #expect(problem == nil)
+    #expect(http.requests.filter { $0.method == "POST" }.count == 1)
+    #expect(ClaudeCredential(json: try #require(box.keychain.snapshot[service]?.value))?.refreshToken == "saved-refresh-2")
+}
