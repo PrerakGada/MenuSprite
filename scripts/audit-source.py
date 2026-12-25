@@ -23,6 +23,8 @@ EMAIL = re.compile(rb"[A-Za-z0-9._%+\-]+@([A-Za-z0-9.\-]+\.[A-Za-z]{2,})")
 PERSONAL_PATH = re.compile(rb"/Users/(?!example/|test/)[A-Za-z0-9_.\-]+/")
 HOSTING_ID = re.compile(rb"\b(?:dpl_|prj_|team_)[A-Za-z0-9]{16,}\b")
 ALLOWED_EMAIL_DOMAINS = {b"example.com", b"example.org", b"example.net", b"users.noreply.github.com"}
+# The committer GitHub writes on every pull request merged on the site; it names nobody.
+GITHUB_COMMITTER = b"noreply@github.com"
 issues = []
 
 
@@ -52,7 +54,7 @@ def inspect(name, data, depth=0):
         return
     # Report locations only; never echo a credential or private address.
     for match in EMAIL.finditer(data):
-        if match.group(1).lower() not in ALLOWED_EMAIL_DOMAINS:
+        if match.group(1).lower() not in ALLOWED_EMAIL_DOMAINS and match.group(0).lower() != GITHUB_COMMITTER:
             issues.append(f"Review non-example email: {name}:{data[:match.start()].count(bytes([10])) + 1}")
     for pattern, label in [(PERSONAL_PATH, "Personal home path"), (HOSTING_ID, "Private hosting ID")]:
         for match in pattern.finditer(data):
