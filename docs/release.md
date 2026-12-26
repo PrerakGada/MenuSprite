@@ -1,6 +1,6 @@
 # Public Homebrew preview
 
-**Current: MenuSprite 0.6.4 Preview 1 (25), released 5 December 2026.** Updates itself in the app since 0.6.3.
+**Current: MenuSprite 0.6.5 Preview 1 (26), released 26 December 2026.** Updates itself in the app since 0.6.3.
 Signed and notarized for Apple Silicon Macs running macOS 26 or newer.
 
 ```sh
@@ -11,9 +11,9 @@ Update an existing Homebrew installation with `brew update`, then
 `brew upgrade --cask prerakgada/tap/menusprite`.
 
 - [Website and DMG installation guide](https://menusprite.prerakgada.in/#download)
-- [GitHub release and checksums](https://github.com/PrerakGada/menusprite-releases/releases/tag/v0.6.4-preview.1)
+- [GitHub release and checksums](https://github.com/PrerakGada/menusprite-releases/releases/tag/v0.6.5-preview.1)
 - [Homebrew cask](https://github.com/PrerakGada/homebrew-tap/blob/main/Casks/menusprite.rb)
-- [Full 0.6.4 verification record](release-0.6.4.md) · [0.6.2](release-0.6.2.md) · [0.6.1](release-0.6.1.md) · [0.6.0](release-0.6.0.md) · [0.5.9](release-0.5.9.md) · [0.5.8](release-0.5.8.md) · [0.5.7](release-0.5.7.md) · [0.5.6](release-0.5.6.md) · [0.5.5](release-0.5.5.md)
+- [Full 0.6.5 verification record](release-0.6.5.md) · [0.6.4](release-0.6.4.md) · [0.6.2](release-0.6.2.md) · [0.6.1](release-0.6.1.md) · [0.6.0](release-0.6.0.md) · [0.5.9](release-0.5.9.md) · [0.5.8](release-0.5.8.md) · [0.5.7](release-0.5.7.md) · [0.5.6](release-0.5.6.md) · [0.5.5](release-0.5.5.md)
 - [Historical 0.4.0 release](release-0.4.0.md)
 
 ## Public scope
